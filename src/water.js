@@ -13,6 +13,7 @@ export const waterUniforms = {
   u_reflMap: { value: null },
   u_textureMatrix: { value: new THREE.Matrix4() },
   u_reflStrength: { value: 1 },
+  u_rain: { value: 0 }, // raindrop ripples + dulled glints while it pours
 };
 
 /**
@@ -233,6 +234,7 @@ export function prepareWater(waterPolys, riverLines = []) {
         uniform vec3 u_deepColor;
         uniform sampler2D u_reflMap;
         uniform float u_reflStrength;
+        uniform float u_rain;
         varying vec3 vWorldPos;
         varying vec4 vReflCoord;
 
@@ -256,6 +258,8 @@ export function prepareWater(waterPolys, riverLines = []) {
           h += noise(p * 0.08 + flow) * 0.55;
           h += noise(p * 0.22 - flow * 1.4 + 17.0) * 0.3;
           h += noise(p * 0.6 + flow * 2.2 + 43.0) * 0.15;
+          // rain: fast, fine chop riddles the surface
+          h += noise(p * 1.9 + vec2(u_time * 2.7, -u_time * 3.1)) * 0.35 * u_rain;
           return h;
         }
         void main() {
@@ -290,12 +294,13 @@ export function prepareWater(waterPolys, riverLines = []) {
 
           vec3 color = mix(u_deepColor, reflection, fresnel);
 
-          // sun / moon glint
+          // sun / moon glint (drowned out while it rains)
+          float glintMul = 1.0 - 0.85 * u_rain;
           float spec = pow(max(dot(reflDir, normalize(u_sunDir)), 0.0), 220.0);
-          color += u_sunColor * spec * 2.4;
+          color += u_sunColor * spec * 2.4 * glintMul;
           // broad glitter path
           float glitter = pow(max(dot(reflDir, normalize(u_sunDir)), 0.0), 18.0);
-          color += u_sunColor * glitter * 0.18;
+          color += u_sunColor * glitter * 0.18 * glintMul;
 
           gl_FragColor = vec4(color, 0.96);
           #include <tonemapping_fragment>

@@ -19,6 +19,22 @@
   <body>
     <div id="app"></div>
 
+    <!-- SVG icon set -->
+    <svg xmlns="http://www.w3.org/2000/svg" style="display: none">
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><g stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7"/></g></symbol>
+      <symbol id="i-rain" viewBox="0 0 24 24"><path d="M7 15a4.5 4.5 0 1 1 .8-8.9A5.5 5.5 0 0 1 18.6 8 3.5 3.5 0 0 1 18 15Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8.5 17.5 7.5 20M12.5 17.5l-1 2.5M16.5 17.5l-1 2.5"/></g></symbol>
+      <symbol id="i-storm" viewBox="0 0 24 24"><path d="M7 14a4.5 4.5 0 1 1 .8-8.9A5.5 5.5 0 0 1 18.6 7 3.5 3.5 0 0 1 18 14Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m12.5 14-2.4 4h2.8l-1.6 3.5 4.6-4.9h-2.6l1.8-2.6Z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-snow" viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M12 3l-1.8 2M12 3l1.8 2M12 21l-1.8-2M12 21l1.8-2M4.2 7.5l2.6-.4M4.2 16.5l2.6.4M19.8 7.5l-2.6-.4M19.8 16.5l-2.6.4"/></g></symbol>
+      <symbol id="i-mist" viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8.5h13M7 12.5h13M4 16.5h10"/></g></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5Z" fill="currentColor"/></symbol>
+      <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.2h3l1.5-2.2h7L17 8.2h3v10H4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12.8" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l2.5-2.5a4 4 0 1 0-5.7-5.7L11.6 7.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14 10a4 4 0 0 0-6-.4l-2.5 2.5a4 4 0 1 0 5.7 5.7l1.2-1.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5Z" fill="currentColor"/><path d="M15 9a4.2 4.2 0 0 1 0 6M17.5 6.8a7.5 7.5 0 0 1 0 10.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+      <symbol id="i-tilt" viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 12h17" /><path d="M5.5 8.2h13" opacity="0.45"/><path d="M5.5 15.8h13" opacity="0.45"/><path d="M8 4.5h8" opacity="0.2"/><path d="M8 19.5h8" opacity="0.2"/></g></symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.8 13.6 5l2.6-.8.5 2.7 2.7.5-.8 2.6 2.2 1.6-2.2 1.6.8 2.6-2.7.5-.5 2.7-2.6-.8L12 21.2 10.4 19l-2.6.8-.5-2.7-2.7-.5.8-2.6L3.2 12l2.2-1.6-.8-2.6 2.7-.5.5-2.7 2.6.8Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    </svg>
+
     <!-- Loading -->
     <div id="loader">
       <div class="loader-inner">
@@ -26,6 +42,7 @@
         <p class="brand-sub">Dreidimensionale Stadtkarte · Echte Geodaten</p>
         <div class="progress-track"><div class="progress-fill" id="progress"></div></div>
         <p class="status" id="status">Initialisiere …</p>
+        <p class="loader-fact" id="loader-fact"></p>
       </div>
       <p class="loader-credit">Daten © OpenStreetMap-Mitwirkende · Gelände: Mapzen/AWS Terrain Tiles</p>
     </div>
@@ -46,14 +63,45 @@
         <p id="hud-stats"></p>
       </header>
 
-      <div class="hud-time">
-        <span class="time-icon">☀️</span>
-        <input id="time-slider" type="range" min="0" max="1439" step="5" value="1200" aria-label="Uhrzeit" />
-        <span class="time-icon">🌙</span>
-        <span id="time-label">20:00</span>
-        <button id="refl-toggle" class="toggle on" title="Wasser-Spiegelungen an/aus">✨</button>
-        <button id="photo-btn" class="toggle on" title="Foto aufnehmen (hohe Auflösung)">📷</button>
-        <button id="share-btn" class="toggle on" title="Link zu dieser Ansicht kopieren">🔗</button>
+      <div class="hud-topright">
+        <div class="hud-time">
+          <input id="time-slider" type="range" min="0" max="1439" step="5" value="1200" aria-label="Uhrzeit" />
+          <span id="time-label">20:00</span>
+        </div>
+
+        <div class="hud-cluster">
+          <div class="hud-weather" role="group" aria-label="Wetter">
+            <button class="wx-btn on" data-weather="clear" title="Klar"><svg><use href="#i-sun"/></svg></button>
+            <button class="wx-btn" data-weather="rain" title="Regen"><svg><use href="#i-rain"/></svg></button>
+            <button class="wx-btn" data-weather="storm" title="Gewitter"><svg><use href="#i-storm"/></svg></button>
+            <button class="wx-btn" data-weather="snow" title="Schnee"><svg><use href="#i-snow"/></svg></button>
+            <button class="wx-btn" data-weather="mist" title="Nebel"><svg><use href="#i-mist"/></svg></button>
+          </div>
+          <div class="hud-actions">
+            <button id="tour-btn" class="icon-btn" title="Kino-Tour durch Würzburg"><svg><use href="#i-play"/></svg></button>
+            <button id="tilt-btn" class="icon-btn" title="Miniatur-Modus (Tilt-Shift) · Taste T"><svg><use href="#i-tilt"/></svg></button>
+            <button id="sound-btn" class="icon-btn" title="Klangkulisse an/aus"><svg><use href="#i-sound"/></svg></button>
+            <button id="photo-btn" class="icon-btn" title="Foto aufnehmen (hohe Auflösung)"><svg><use href="#i-camera"/></svg></button>
+            <button id="share-btn" class="icon-btn" title="Link zu dieser Ansicht kopieren"><svg><use href="#i-link"/></svg></button>
+            <button id="settings-btn" class="icon-btn" title="Einstellungen"><svg><use href="#i-gear"/></svg></button>
+            <div id="compass" title="Norden ausrichten">
+              <svg viewBox="0 0 40 40" id="compass-rose">
+                <polygon points="20,6 24,22 20,19 16,22" fill="#ff8f6b"/>
+                <polygon points="20,34 24,18 20,21 16,18" fill="#cfd6e4" opacity="0.75"/>
+              </svg>
+              <span>N</span>
+            </div>
+          </div>
+          <div id="settings-panel" class="hidden">
+            <h3>Einstellungen</h3>
+            <label class="set-row"><input type="checkbox" id="set-refl" checked /><span>Wasser-Spiegelungen</span></label>
+            <label class="set-row"><input type="checkbox" id="set-traffic" checked /><span>Verkehr &amp; Passanten</span></label>
+            <label class="set-row"><input type="checkbox" id="set-birds" checked /><span>Vogelschwärme</span></label>
+            <label class="set-row"><input type="checkbox" id="set-labels" checked /><span>Beschriftungen</span></label>
+            <label class="set-row"><input type="checkbox" id="set-adaptive" checked /><span>Adaptive Auflösung</span></label>
+            <p class="set-note" id="set-res-note"></p>
+          </div>
+        </div>
       </div>
 
       <div class="hud-search">
@@ -68,6 +116,10 @@
       </div>
 
       <nav class="hud-landmarks" id="landmark-list" aria-label="Sehenswürdigkeiten"></nav>
+
+      <div id="minimap-wrap">
+        <canvas id="minimap"></canvas>
+      </div>
 
       <a
         class="hud-attribution"
@@ -94,7 +146,7 @@
 
       <!-- Wikipedia card -->
       <aside id="wiki-card" class="hidden">
-        <button id="wiki-close" aria-label="Schließen">×</button>
+        <button id="wiki-close" aria-label="Schließen"><svg><use href="#i-close"/></svg></button>
         <img id="wiki-img" alt="" />
         <div class="wiki-body">
           <h2 id="wiki-title"></h2>
@@ -103,6 +155,16 @@
         </div>
       </aside>
     </div>
+
+    <!-- Cinematic tour overlay -->
+    <div id="tour-bar-top" class="tour-bar"></div>
+    <div id="tour-bar-bottom" class="tour-bar"></div>
+    <div id="tour-caption">
+      <p class="tour-name"></p>
+      <p class="tour-desc"></p>
+    </div>
+    <div id="tour-progress"></div>
+    <div id="tour-hint">ESC beendet die Tour</div>
 
     <script type="module" src="./src/main.js"></script>
   </body>

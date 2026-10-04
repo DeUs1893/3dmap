@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer';
 
 const OUT = process.argv[2] ?? '/tmp/shots';
@@ -167,7 +168,9 @@ function syntheticOSM() {
 // ---------------------------------------------------------------------------
 // Serve dist + drive browser
 // ---------------------------------------------------------------------------
-const server = spawn('npx', ['vite', 'preview', '--port', '4173', '--strictPort'], {
+// spawn vite via node directly — 'npx' is not spawnable on Windows without a shell
+const viteBin = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url));
+const server = spawn(process.execPath, [viteBin, 'preview', '--port', '4173', '--strictPort'], {
   stdio: 'pipe',
 });
 await new Promise((resolve, reject) => {
@@ -273,6 +276,40 @@ try {
   // Street level near the river/bridge
   await teleport([120, 40, 180, -180, 12, 80]);
   await shoot('street-dusk');
+
+  // --- premium features ---
+  const setWeather = async (mode) => {
+    await page.evaluate((m) => window.__weather(m), mode);
+    await settle();
+  };
+
+  await teleport([480, 290, 420, -430, 110, 245]);
+  await setTime(900); // afternoon
+  await setWeather('snow');
+  await shoot('vista-snow');
+
+  await setWeather('storm');
+  await shoot('vista-storm');
+
+  await setWeather('mist');
+  await shoot('vista-mist');
+
+  await setWeather('clear');
+
+  // tilt-shift miniature look from high above
+  await teleport([300, 900, 700, 0, 0, -100]);
+  await page.evaluate(() => document.getElementById('tilt-btn').click());
+  await settle();
+  await shoot('tilt-shift');
+  await page.evaluate(() => document.getElementById('tilt-btn').click());
+
+  // cinematic tour: letterbox + caption during the first dwell
+  await page.evaluate(() => document.getElementById('tour-btn').click());
+  await new Promise((r) => setTimeout(r, 6500));
+  // NOTE: class-triggered CSS transitions (letterbox bars, caption fade) do
+  // not advance in headless SwiftShader — verify those in a real browser.
+  await shoot('tour');
+  await page.keyboard.press('Escape');
 } finally {
   await browser.close();
   server.kill();

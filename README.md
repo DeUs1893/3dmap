@@ -5,7 +5,14 @@ Eine interaktive, frei begehbare 3D-Karte von Würzburg im Browser — gebaut au
 - **Gebäude, Straßen, Brücken, Main, Parks & Weinberge** live von [OpenStreetMap](https://www.openstreetmap.org) (Overpass API), mit echten Gebäudehöhen wo vorhanden
 - **Echtes Geländemodell** (Mapzen/AWS Terrain Tiles) — die Festung Marienberg thront wirklich ~85 m über dem Maintal
 - **Stimmungsvolles Rendering**: Tageszeit-Regler (Tag → Dämmerung → Nacht), prozedural beleuchtete Fenster, Straßenlaternen, fließender Verkehr, animiertes Wasser mit Sonnen-/Mondglitzern, Bloom, Nebel, Sternenhimmel
-- **Freie Kamera**: Orbit-Modus (Drehen/Zoomen/Verschieben) und Flugmodus (WASD + Maus), filmische Kamerafahrten zu 11 Sehenswürdigkeiten
+- **Wettersystem**: Klar, Regen, Gewitter (mit Blitzen), Schneedecke auf Dächern und Hängen, Bodennebel — inklusive nasser, spiegelnder Straßen und GPU-Partikeln
+- **Kino-Tour**: automatische Kamerafahrt über alle 11 Sehenswürdigkeiten mit Letterbox und Untertiteln
+- **Miniatur-Modus**: Tilt-Shift-Fokus auf Knopfdruck (Taste `T`) für den Modellbahn-Look
+- **Lebendige Stadt**: Autos, Passanten, Straßenbahnen, Vogelschwärme über dem Main, Glockenschlag zur vollen Stunde
+- **Klangkulisse** (opt-in): komplett synthetisierter Ambient-Sound — Wind, Stadtrauschen, Vogelgezwitscher, Grillen, Regen und Donner
+- **Navigation**: Minimap mit Sichtkegel und Click-to-fly, Kompass, Adresssuche (Nominatim), teilbare Ansichts-Links, Foto-Modus
+- **Freie Kamera**: Orbit-Modus (Drehen/Zoomen/Verschieben), Flugmodus (WASD + Maus) und Rundgang zu Fuß, filmische Kamerafahrten
+- **Adaptive Auflösung**: hält die Framerate auch auf schwächeren GPUs stabil
 
 ## Schnellstart
 
@@ -50,9 +57,16 @@ src/
   water.js      Main: Wasserspiegel, Flussbett-Absenkung, Wellen-Shader
   greenery.js   Grünflächen + instanzierte Bäume
   lights.js     Straßenlaternen + animierte Autolichter
-  sky.js        Himmel, Sonne/Mond, Nebel, Tageszeit-Keyframes
-  cameraRig.js  Orbit + Flugmodus + filmische Flüge
-  main.js       Bootstrapping, Postprocessing (Bloom), HUD
+  sky.js        Himmel, Sonne/Mond, Nebel, Tageszeit-Keyframes + Wetter-Overlay
+  weather.js    Wetterpresets, Regen-/Schneepartikel, Nässe-/Schnee-Shader, Blitze
+  tour.js       Kino-Tour über die Sehenswürdigkeiten
+  birds.js      Vogelschwärme (instanziert, Flügelschlag im Vertex-Shader)
+  tiltshift.js  Tilt-Shift-Postprocessing-Pass (Miniatur-Modus)
+  minimap.js    Minimap (Canvas) + Kompass
+  audio.js      Synthetisierte Klangkulisse (WebAudio)
+  quality.js    Adaptive Renderauflösung
+  cameraRig.js  Orbit + Flugmodus + Rundgang + filmische Flüge
+  main.js       Bootstrapping, Postprocessing (Bloom, GTAO, Tilt-Shift), HUD
 test/smoke.mjs  Headless-Tests (Gelände-Plausibilität, Geometrie)
 ```
 

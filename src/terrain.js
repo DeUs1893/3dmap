@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MAP_BBOX, TERRAIN_MARGIN, BASE_ELEVATION } from './config.js';
 import { project, unproject, noise2D } from './geo.js';
 import { lonLatToUtm } from './utm.js';
+import { weatherize } from './weather.js';
 
 let meta = null;
 let grid = null;
@@ -181,6 +182,7 @@ export function buildTerrainMesh(waterMask = null) {
     metalness: 0.0,
   });
   applyGroundDetail(mat);
+  weatherize(mat, { snow: 'ground', wet: true });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'terrain';

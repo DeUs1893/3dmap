@@ -181,7 +181,23 @@ export class Atmosphere {
     this.lastEnvUpdate = 0;
 
     this.lampMaterials = [];
+    // weather modifiers, updated by WeatherSystem each frame
+    this.weather = { fogMul: 1, sunMul: 1, cloudAdd: 0, grayMix: 0 };
     this.setTime(0.5);
+  }
+
+  /** Applied on top of the time-of-day keyframes; cheap enough to re-run per frame. */
+  setWeather(mod) {
+    const w = this.weather;
+    const changed =
+      Math.abs(w.fogMul - mod.fogMul) > 0.002 ||
+      Math.abs(w.sunMul - mod.sunMul) > 0.002 ||
+      Math.abs(w.cloudAdd - mod.cloudAdd) > 0.002 ||
+      Math.abs(w.grayMix - mod.grayMix) > 0.002;
+    if (!changed) return;
+    Object.assign(this.weather, mod);
+    if (this.minutes !== undefined) this.setClock(this.minutes);
+    else this.setTime(this.time ?? 0.5);
   }
 
   /** Regenerates the sky environment map (throttled; call from the render loop). */
@@ -225,6 +241,26 @@ export class Atmosphere {
   setTime(t, realSun = null) {
     this.time = t;
     const v = lerpKeys(t);
+
+    // weather overlay: dim the sun, thicken fog, gray out the sky
+    const w = this.weather;
+    if (w) {
+      const toGray = (c, m) => {
+        const l = c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
+        return c.lerp(new THREE.Color(l * 0.92, l * 0.96, l * 1.04), m);
+      };
+      toGray(v.zenith, w.grayMix);
+      toGray(v.horizon, w.grayMix);
+      toGray(v.fog, w.grayMix * 0.85);
+      toGray(v.lightColor, w.grayMix * 0.6);
+      v.lightIntensity *= w.sunMul;
+      v.hemiIntensity *= 1 - 0.25 * w.grayMix;
+      v.fogDensity *= w.fogMul;
+      v.clouds = Math.min(1, v.clouds + w.cloudAdd);
+      v.sunGlow *= w.sunMul;
+      v.starAlpha *= 1 - Math.min(1, w.cloudAdd * 1.2);
+      v.exposure *= 1 - 0.06 * w.grayMix;
+    }
 
     // while the sun is (nearly) up, use its true position for light + sky
     const sunUp = realSun && realSun.elevation > -4;

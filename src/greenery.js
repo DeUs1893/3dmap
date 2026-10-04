@@ -10,6 +10,7 @@ import {
   pointInRing,
   clipRingToRect,
 } from './polyutil.js';
+import { weatherize } from './weather.js';
 
 const KIND_COLORS = {
   green: new THREE.Color(0x32432d),
@@ -87,8 +88,11 @@ export function buildGreenery(greens) {
   geo.computeVertexNormals();
   const mesh = new THREE.Mesh(
     geo,
-    applyGroundDetail(
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 })
+    weatherize(
+      applyGroundDetail(
+        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 })
+      ),
+      { snow: 'ground', wet: true }
     )
   );
   mesh.receiveShadow = true;
@@ -180,6 +184,7 @@ function buildTrees(spots) {
         #endif`
       );
   };
+  weatherize(mat, { snow: true });
   const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();

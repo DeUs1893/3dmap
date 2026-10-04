@@ -23,12 +23,42 @@ import { Atmosphere } from './sky.js';
 import { CameraRig } from './cameraRig.js';
 import { buildCollisionIndex } from './collision.js';
 import { startBells } from './bells.js';
+import { WeatherSystem, WEATHER_PRESETS } from './weather.js';
+import { Tour } from './tour.js';
+import { Birds } from './birds.js';
+import { createTiltShiftPass } from './tiltshift.js';
+import { Minimap, cameraAzimuthDeg, faceNorth } from './minimap.js';
+import { Ambience } from './audio.js';
+import { AdaptiveResolution } from './quality.js';
+
+// rotating trivia while the city loads
+const LOADER_FACTS = [
+  'Die Festung Marienberg thront rund 85 Meter über dem Maintal.',
+  'Balthasar Neumanns Residenz-Treppenhaus trägt das größte zusammenhängende Deckenfresko der Welt.',
+  'Auf der Alten Mainbrücke wachen zwölf steinerne Brückenheilige.',
+  'Würzburg zählt zu den ältesten Weinstädten Deutschlands — seit über 1.200 Jahren.',
+  'Der Dom St. Kilian ist einer der größten romanischen Kirchenbauten Deutschlands.',
+  'Jedes Gebäude dieser Karte stammt aus echten, offenen Geodaten.',
+];
 
 const $ = (id) => document.getElementById(id);
 const setStatus = (msg) => ($('status').textContent = msg);
 const setProgress = (f) => ($('progress').style.width = `${Math.round(f * 100)}%`);
 
 async function boot() {
+  // rotating loader facts
+  const factEl = $('loader-fact');
+  let factIdx = Math.floor(Math.random() * LOADER_FACTS.length);
+  factEl.textContent = LOADER_FACTS[factIdx];
+  const factTimer = setInterval(() => {
+    factIdx = (factIdx + 1) % LOADER_FACTS.length;
+    factEl.style.opacity = '0';
+    setTimeout(() => {
+      factEl.textContent = LOADER_FACTS[factIdx];
+      factEl.style.opacity = '1';
+    }, 500);
+  }, 5200);
+
   // phones get a lite pipeline: no GTAO/reflections, smaller shadow map
   const isMobile =
     /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ||
@@ -115,6 +145,8 @@ async function boot() {
       }
     `,
   });
+  const tilt = createTiltShiftPass(window.innerWidth, window.innerHeight);
+  composer.addPass(tilt);
   composer.addPass(grade);
   composer.addPass(new OutputPass());
 
@@ -237,6 +269,13 @@ async function boot() {
   atmosphere.registerLampMaterial(carLights.points.material, 1);
   atmosphere.registerLampMaterial(trams.points.material, 1);
 
+  // weather, birds, soundscape
+  const weather = new WeatherSystem(scene, atmosphere, isMobile);
+  const birds = new Birds(scene);
+  let birdsEnabled = true;
+  const ambience = new Ambience();
+  weather.onFlash = () => ambience.thunder();
+
   // ---------- camera rig ----------
   const rig = new CameraRig(camera, renderer.domElement, bounds);
   rig.isBlocked = buildCollisionIndex(data.buildings);
@@ -303,12 +342,68 @@ async function boot() {
   slider.value = String(duskMinutes);
   applyClock(duskMinutes);
 
-  const reflToggle = $('refl-toggle');
-  reflToggle.classList.toggle('on', waterUniforms.u_reflStrength.value > 0.5);
-  reflToggle.addEventListener('click', () => {
-    const on = waterUniforms.u_reflStrength.value < 0.5;
-    waterUniforms.u_reflStrength.value = on ? 1 : 0;
-    reflToggle.classList.toggle('on', on);
+  // ---------- weather UI ----------
+  const wxButtons = [...document.querySelectorAll('.wx-btn')];
+  for (const btn of wxButtons) {
+    btn.addEventListener('click', () => {
+      weather.setMode(btn.dataset.weather);
+      wxButtons.forEach((b) => b.classList.toggle('on', b === btn));
+    });
+  }
+
+  // ---------- tilt-shift ----------
+  let tiltTarget = 0;
+  const tiltBtn = $('tilt-btn');
+  const toggleTilt = () => {
+    tiltTarget = tiltTarget > 0.5 ? 0 : 1;
+    tiltBtn.classList.toggle('on', tiltTarget > 0.5);
+  };
+  tiltBtn.addEventListener('click', toggleTilt);
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.code === 'KeyT' && !e.repeat) toggleTilt();
+  });
+
+  // ---------- soundscape toggle ----------
+  const soundBtn = $('sound-btn');
+  soundBtn.addEventListener('click', () => {
+    const on = !ambience.enabled;
+    ambience.setEnabled(on);
+    soundBtn.classList.toggle('on', on);
+  });
+
+  // ---------- settings ----------
+  const settingsPanel = $('settings-panel');
+  const settingsBtn = $('settings-btn');
+  settingsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    settingsPanel.classList.toggle('hidden');
+    settingsBtn.classList.toggle('on', !settingsPanel.classList.contains('hidden'));
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!settingsPanel.classList.contains('hidden') && !settingsPanel.contains(e.target) && e.target !== settingsBtn) {
+      settingsPanel.classList.add('hidden');
+      settingsBtn.classList.remove('on');
+    }
+  });
+  $('set-refl').checked = waterUniforms.u_reflStrength.value > 0.5;
+  $('set-refl').addEventListener('change', (e) => {
+    waterUniforms.u_reflStrength.value = e.target.checked ? 1 : 0;
+  });
+  $('set-traffic').addEventListener('change', (e) => {
+    const on = e.target.checked;
+    cars.mesh.visible = on;
+    people.mesh.visible = on;
+    carLights.points.visible = on;
+    trams.points.visible = on;
+  });
+  $('set-birds').addEventListener('change', (e) => {
+    birdsEnabled = e.target.checked;
+  });
+  let labelsEnabled = true;
+  $('set-labels').addEventListener('change', (e) => {
+    labelsEnabled = e.target.checked;
+    labelRenderer.domElement.style.display = labelsEnabled ? '' : 'none';
   });
 
   // address search via Nominatim, bounded to the map extent
@@ -359,6 +454,52 @@ async function boot() {
   $('hud-stats').textContent =
     `${buildingCount.toLocaleString('de-DE')} Gebäude${lod2 ? ' (amtl. LoD2)' : ''} · ` +
     `${data.roads.length.toLocaleString('de-DE')} Wege · OpenStreetMap`;
+
+  // ---------- cinematic tour ----------
+  const tour = new Tour(rig, camera, {
+    caption: $('tour-caption'),
+    progress: $('tour-progress'),
+    onEnd: () => $('tour-btn').classList.remove('on'),
+  });
+  $('tour-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.currentTarget.blur();
+    if (tour.active) return; // pointerdown listener already stopped it
+    tour.start();
+    $('tour-btn').classList.add('on');
+  });
+
+  // ---------- minimap & compass ----------
+  const minimap = new Minimap($('minimap'), data, bounds, LANDMARKS, landmarkPos);
+  minimap.onNavigate = (wx, wz) => {
+    const pos = new THREE.Vector3(wx, groundY(wx, wz) + 6, wz);
+    const from = camera.position.clone().sub(pos);
+    from.y = 0;
+    if (from.lengthSq() < 1) from.set(1, 0, 1);
+    from.normalize();
+    const dist = 420;
+    const elv = THREE.MathUtils.degToRad(35);
+    const camPos = pos
+      .clone()
+      .addScaledVector(from, dist * Math.cos(elv))
+      .add(new THREE.Vector3(0, dist * Math.sin(elv), 0));
+    camPos.y = Math.max(camPos.y, groundY(camPos.x, camPos.z) + 25);
+    rig.flyTo(camPos, pos, 1.8);
+  };
+  const compassRose = $('compass-rose');
+  $('compass').addEventListener('click', () => faceNorth(rig, camera));
+
+  // ---------- adaptive resolution ----------
+  const adaptive = new AdaptiveResolution(
+    renderer,
+    composer,
+    Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2),
+    (scale) => {
+      $('set-res-note').textContent =
+        scale < 1 ? `Renderauflösung: ${Math.round(scale * 100)} %` : '';
+    }
+  );
+  $('set-adaptive').addEventListener('change', (e) => adaptive.setEnabled(e.target.checked));
 
   // ---------- photo mode: render at 2x and download ----------
   $('photo-btn').addEventListener('click', async () => {
@@ -449,15 +590,16 @@ async function boot() {
     const h = window.innerHeight;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-    composer.setSize(w, h);
+    adaptive.apply();
     gtao?.setSize(w, h);
     bloom.setSize(w, h);
     grade.uniforms.uTexel.value.set(1 / w, 1 / h);
+    tilt.uniforms.uTexel.value.set(1 / w, 1 / h);
     labelRenderer.setSize(w, h);
   });
 
   // ---------- go ----------
+  clearInterval(factTimer);
   setProgress(1);
   setStatus('Fertig');
   $('hud').classList.remove('hidden');
@@ -482,6 +624,14 @@ async function boot() {
     rig.orbit.target.set(tx, ty, tz);
     camera.lookAt(rig.orbit.target);
   };
+  // instant weather switch (skips the eased transition) for screenshot tests
+  window.__weather = (mode) => {
+    weather.setMode(mode);
+    Object.assign(weather.current, WEATHER_PRESETS[mode]);
+    document
+      .querySelectorAll('.wx-btn')
+      .forEach((b) => b.classList.toggle('on', b.dataset.weather === mode));
+  };
 
   // ---------- loop ----------
   renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -502,9 +652,13 @@ async function boot() {
       }
     }
   });
+  let frame = 0;
+  let lastAzimuth = 1e9;
   function tick() {
     const dt = Math.min(clock.getDelta(), 0.1);
+    frame++;
     rig.update(dt);
+    tour.update(dt);
     atmosphere.track(rig.orbit.target);
     atmosphere.updateEnvironment();
     cars.update(dt, clock.elapsedTime);
@@ -515,14 +669,42 @@ async function boot() {
     bells.update();
     waterUniforms.u_time.value += dt;
 
+    // weather, birds, sound, dynamic resolution
+    weather.update(dt, camera.position, clock.elapsedTime);
+    waterUniforms.u_rain.value = Math.min(1, weather.current.rain);
+    const dayness = 1 - atmosphere.time;
+    birds.update(clock.elapsedTime, birdsEnabled ? dayness * (1 - weather.current.rain * 0.8) : 0);
+    ambience.update(dt, {
+      dayness,
+      rain: Math.min(1, weather.current.rain),
+      camY: camera.position.y,
+    });
+    adaptive.update(dt);
+
+    // tilt-shift ease-in/out
+    const ta = tilt.uniforms.uAmount.value;
+    if (Math.abs(ta - tiltTarget) > 0.001) {
+      tilt.uniforms.uAmount.value = ta + (tiltTarget - ta) * (1 - Math.exp(-dt * 5));
+    }
+
+    // compass + minimap at reduced rate
+    const az = cameraAzimuthDeg(camera, rig.orbit.target);
+    if (Math.abs(az - lastAzimuth) > 0.4) {
+      lastAzimuth = az;
+      compassRose.style.transform = `rotate(${-az}deg)`;
+    }
+    if (frame % 6 === 0) minimap.update(camera, rig.orbit.target);
+
     // distance-based label fading
-    for (const { obj, el } of labelObjects) {
-      const d = tmpV.copy(obj.position).distanceTo(camera.position);
-      // on foot, distant labels would stack mid-screen — fade them early
-      const range = rig.mode === 'walk' ? 420 : 2200;
-      const o = THREE.MathUtils.clamp(1.6 - d / range, 0, 1);
-      el.style.opacity = o.toFixed(2);
-      el.style.pointerEvents = o > 0.08 ? 'auto' : 'none';
+    if (labelsEnabled) {
+      for (const { obj, el } of labelObjects) {
+        const d = tmpV.copy(obj.position).distanceTo(camera.position);
+        // on foot, distant labels would stack mid-screen — fade them early
+        const range = rig.mode === 'walk' ? 420 : 2200;
+        const o = THREE.MathUtils.clamp(1.6 - d / range, 0, 1);
+        el.style.opacity = o.toFixed(2);
+        el.style.pointerEvents = o > 0.08 ? 'auto' : 'none';
+      }
     }
 
     composer.render();

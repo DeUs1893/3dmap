@@ -9,6 +9,7 @@ import {
   triangulatePolygon,
   subdivideTriangles,
 } from './polyutil.js';
+import { weatherize } from './weather.js';
 
 const WALL_PALETTE = [0xc9b896, 0xbfae90, 0xd2c2a4, 0xb3a288, 0xc4ad9d, 0xa9ab97, 0xcbb6a8, 0xbdb09a].map(
   (c) => new THREE.Color(c)
@@ -225,7 +226,7 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
       );
     mat.userData.shader = shader;
   };
-  return mat;
+  return weatherize(mat, { snow: true, wet: true });
 }
 
 // ---------------------------------------------------------------------------

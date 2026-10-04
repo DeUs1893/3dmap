@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getMapRect } from './geo.js';
 import { groundY } from './terrain.js';
 import { projectRing, densifyPath, clipPathToRect } from './polyutil.js';
+import { weatherize } from './weather.js';
 
 const ROAD_COLORS = {
   0: new THREE.Color(0x575b63),
@@ -89,7 +90,8 @@ function createRoadMaterial() {
         }`
       );
   };
-  return mat;
+  // roads read as plowed: thinner, patchier snow than roofs and meadows
+  return weatherize(mat, { snow: true, snowMul: 0.55, wet: true });
 }
 
 /**
