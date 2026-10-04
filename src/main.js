@@ -15,7 +15,9 @@ import { fetchOSM, parseOSM } from './osm.js';
 import { buildBuildings } from './buildings.js';
 import { loadLOD2 } from './lod2.js';
 import { buildRoads } from './roads.js';
-import { makeGlowTexture, buildLamps, clampPointSize } from './lights.js';
+import { makeGlowTexture, clampPointSize } from './lights.js';
+import { loadAssets } from './sim/assets.js';
+import { placeLamps, buildLampMeshes, bakeLightMap, receiveLampLight, lampUniforms } from './sim/lamps.js';
 import { buildRoadNetwork } from './sim/network.js';
 import { buildTramNetwork } from './sim/tramnet.js';
 import { buildPedNetwork } from './sim/pednet.js';
@@ -157,6 +159,11 @@ async function boot() {
   // ---------- data ----------
   setStatus('Lade Geländemodell …');
   setProgress(0.04);
+  // Blender-built models load in parallel with the geodata
+  const assetsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/assets.glb`).catch((e) => {
+    console.warn('[assets] Modelle nicht geladen — prozedurale Fallbacks', e);
+    return null;
+  });
   await loadTerrainData(import.meta.env.BASE_URL ?? './');
   setProgress(0.1);
 
@@ -208,8 +215,10 @@ async function boot() {
   setStatus('Suche amtliche LoD2-Modelle …');
   const lod2 = await loadLOD2(import.meta.env.BASE_URL ?? './', data.buildings, water.mask);
   let buildingCount;
+  let buildingMaterial = null;
   if (lod2) {
     scene.add(lod2.mesh);
+    buildingMaterial = lod2.mesh.material;
     buildingCount = lod2.count;
     setProgress(0.94);
   } else {
@@ -219,12 +228,22 @@ async function boot() {
     setStatus(`Errichte ${renderBuildings.length.toLocaleString('de-DE')} Gebäude …`);
     const buildingMesh = await buildBuildings(renderBuildings, (f) => setProgress(0.72 + f * 0.22));
     scene.add(buildingMesh);
+    buildingMaterial = buildingMesh.material;
   }
 
   // ---------- lights & atmosphere ----------
   const glowTex = makeGlowTexture();
-  const lamps = buildLamps(data.roads, glowTex);
-  scene.add(lamps);
+  const assets = await assetsPromise;
+  // street lighting: real OSM lamp positions + gaps filled, light pools baked
+  // into a top-down light map that ground, roads and lower facades sample
+  const lampSpots = placeLamps(data, groundY);
+  const lamps = buildLampMeshes(scene, lampSpots, assets, glowTex, clampPointSize);
+  bakeLightMap(lampSpots, isMobile ? 2048 : 4096);
+  receiveLampLight(terrainMesh.material);
+  receiveLampLight(roadMesh.material);
+  receiveLampLight(greenery.mesh.material);
+  if (buildingMaterial) receiveLampLight(buildingMaterial, 'facade');
+  console.info(`[lamps] ${lampSpots.length} Laternen (${lampSpots.filter((l) => l.osm).length} aus OSM)`);
   // living city: a microscopic traffic simulation on the real lane network
   // (worker thread), plus pedestrians on the footway graph
   setStatus('Belebe die Stadt: Spurnetz, Ampeln, Routen …');
@@ -241,11 +260,11 @@ async function boot() {
   const peakVehicles = isMobile ? 280 : 900;
   const peakPeds = isMobile ? 600 : 2600;
   const sim = new SimClient(roadNet, { minutes: duskMinutes, peakVehicles, peakPeds, seed: 20261004, tramNet, pedNet });
-  const tramView = new TramView(scene, tramNet.services, 80);
+  const tramView = new TramView(scene, tramNet.services, 80, assets);
   const pedView = new PedView(scene, Math.round(peakPeds * 1.4));
-  const vehicles = new VehicleView(scene, Math.round(peakVehicles * 1.6));
+  const vehicles = new VehicleView(scene, Math.round(peakVehicles * 1.6), assets);
   const vehicleGlow = new VehicleGlow(scene, glowTex, clampPointSize, Math.round(peakVehicles * 1.6));
-  const signalView = new SignalView(scene, roadNet);
+  const signalView = new SignalView(scene, roadNet, assets);
   const routeLine = new RouteLine(scene);
   await Promise.race([sim.ready, new Promise((r) => setTimeout(r, 12000))]);
 
@@ -254,7 +273,7 @@ async function boot() {
     atmosphere.sun.shadow.mapSize.set(2048, 2048);
     waterUniforms.u_reflStrength.value = 0; // planar reflection pass off by default
   }
-  atmosphere.registerLampMaterial(lamps.material, 0.9);
+  atmosphere.registerLampMaterial(lamps.points.material, 0.9);
   atmosphere.registerLampMaterial(vehicleGlow.points.material, 1);
 
   // weather, birds, soundscape
@@ -793,7 +812,7 @@ async function boot() {
     sim.tick(dt);
     const simFrame = sim.takeFrame();
     if (simFrame) {
-      vehicles.update(simFrame);
+      vehicles.update(simFrame, camera.position);
       vehicleGlow.update(simFrame);
       signalView.update(simFrame.signals);
       tramView.update(simFrame.trams);
@@ -806,6 +825,7 @@ async function boot() {
       }
     }
     lightUniforms.uNight.value = THREE.MathUtils.smoothstep(atmosphere.time, 0.3, 0.62);
+    lampUniforms.uLampNight.value = THREE.MathUtils.smoothstep(atmosphere.time, 0.36, 0.7);
     lightUniforms.uBlink.value = performance.now() % 760 < 400 ? 1 : 0;
     followTick();
     treeUniforms.uTime.value = clock.elapsedTime;

@@ -8,7 +8,13 @@ Eine interaktive, frei begehbare 3D-Karte von Würzburg im Browser — gebaut au
 - **Wettersystem**: Klar, Regen, Gewitter (mit Blitzen), Schneedecke auf Dächern und Hängen, Bodennebel — inklusive nasser, spiegelnder Straßen und GPU-Partikeln
 - **Kino-Tour**: automatische Kamerafahrt über alle 11 Sehenswürdigkeiten mit Letterbox und Untertiteln
 - **Miniatur-Modus**: Tilt-Shift-Fokus auf Knopfdruck (Taste `T`) für den Modellbahn-Look
-- **Lebendige Stadt**: Autos, Passanten, Straßenbahnen, Vogelschwärme über dem Main, Glockenschlag zur vollen Stunde
+- **Echte Verkehrssimulation** (Web Worker): spurgenaues Straßennetz aus OSM mit Einbahnstraßen, Tempolimits, Abbiegeverboten und 293 Ampelsteuerungen; Fahrzeuge nach dem Intelligent Driver Model mit Spurwechseln, Vorfahrt/rechts vor links, Rückstau-Schutz und Routing zu echten Zielen; Verkehrsmenge nach Tageszeit
+- **Straßenbahnlinien 1/3/4/5** auf den echten Gleisen mit Takt, Haltestellen und Vorrang an Kreuzungen
+- **Passanten** mit Zielen (Läden, Cafés, Bars, Uni, Haltestellen), die an Ampeln und Zebrastreifen warten — abends Brückenschoppen auf der Alten Mainbrücke
+- **Zeitraffer** (1×–300×), Live-Statistik, Fahrzeug-Inspektor mit Route und Verfolgerkamera
+- **Nachtbeleuchtung**: ~5.000 Laternen (780 an echten OSM-Standorten), Lichtinseln auf Straßen und Fassaden
+- **Blender-Pipeline**: Fahrzeuge, Straßenbahn, Laternen und Ampeln werden headless in Blender modelliert, mit Cycles-AO gebacken und als glTF geladen
+- Vogelschwärme über dem Main, Glockenschlag zur vollen Stunde
 - **Klangkulisse** (opt-in): komplett synthetisierter Ambient-Sound — Wind, Stadtrauschen, Vogelgezwitscher, Grillen, Regen und Donner
 - **Navigation**: Minimap mit Sichtkegel und Click-to-fly, Kompass, Adresssuche (Nominatim), teilbare Ansichts-Links, Foto-Modus
 - **Freie Kamera**: Orbit-Modus (Drehen/Zoomen/Verschieben), Flugmodus (WASD + Maus) und Rundgang zu Fuß, filmische Kamerafahrten
@@ -47,6 +53,8 @@ Der Regler oben rechts blendet zwischen Nachmittag, Dämmerung und Nacht.
 ```
 tools/bake-terrain.mjs   Heightmap-Baker (AWS Terrain Tiles → public/data/terrain.bin)
 tools/screenshot.mjs     Headless-Screenshot-Harness (Puppeteer, synthetische Stadt)
+tools/bake-osm.mjs       OSM-Snapshot (public/data/osm.json) statt Live-Overpass
+tools/blender/           Asset-Fabrik für Blender (Fahrzeuge, Tram, Laternen, Ampel)
 src/
   config.js     Kartenausschnitt, Landmarken, Overpass-Endpoints
   geo.js        Lokale Meter-Projektion
@@ -65,10 +73,31 @@ src/
   minimap.js    Minimap (Canvas) + Kompass
   audio.js      Synthetisierte Klangkulisse (WebAudio)
   quality.js    Adaptive Renderauflösung
+  roadlayout.js Spuren, Breiten, Tempo, Einbahn aus OSM (Rendering + Simulation)
+  sim/          Verkehrssimulation: network.js (Spurnetz, Konflikte, Ampeln),
+                core.js (IDM, Spurwechsel, Kreuzungslogik, Nachfrage), routing.js,
+                tramnet.js/trams.js, pednet.js/peds.js, worker.js + client.js,
+                render.js (Instancing, Lichter), assets.js (glTF), lamps.js (Licht)
   cameraRig.js  Orbit + Flugmodus + Rundgang + filmische Flüge
   main.js       Bootstrapping, Postprocessing (Bloom, GTAO, Tilt-Shift), HUD
 test/smoke.mjs  Headless-Tests (Gelände-Plausibilität, Geometrie)
 ```
+
+### Simulation testen
+
+```bash
+npm run test:sim       # 10 min Berufsverkehr headless: Kollisionen, Staus, Performance
+node test/sim.mjs 30 17   # 30 min ab 17 Uhr
+```
+
+### 3D-Modelle neu bauen (Blender 4.2+/5.x)
+
+```bash
+blender -b --factory-startup --python tools/blender/build_assets.py -- public/models/assets.glb
+```
+
+Die Materialnamen (`Paint`, `Glass`, `Head`, `Tail`, `SigR` …) tragen die Semantik,
+die die Instancing-Shader lesen (Lackfarbe pro Fahrzeug, Brems-/Blink-/Ampellicht).
 
 ### Daten neu backen
 

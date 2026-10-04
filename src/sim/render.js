@@ -196,6 +196,14 @@ function vehicleMaterial() {
 }
 
 const TYPE_GEOMS = [carGeometry, vanGeometry, truckGeometry];
+// Blender models (if loaded): sim type 0 (Pkw) picks a body style by seed
+const MODEL_NAMES = ['car_hatch', 'car_sedan', 'car_suv', 'van', 'truck'];
+function modelFor(type, seed) {
+  if (type === 1) return 3;
+  if (type === 2) return 4;
+  const r = (seed * 7.31) % 1;
+  return r < 0.42 ? 0 : r < 0.76 ? 1 : 2;
+}
 const tmpM = new THREE.Matrix4();
 const tmpP = new THREE.Vector3();
 const tmpQ = new THREE.Quaternion();
@@ -205,11 +213,16 @@ const tmpC = new THREE.Color();
 
 /** instanced vehicles fed from the worker's pose buffers */
 export class VehicleView {
-  constructor(scene, capacity = 1600) {
+  constructor(scene, capacity = 1600, assets = null) {
     this.capacity = capacity;
     this.material = vehicleMaterial();
-    this.meshes = TYPE_GEOMS.map((make, t) => {
-      const geo = make();
+    this.models = assets && MODEL_NAMES.every((n) => assets[n]);
+    // with models: [near LODs…, far LODs…] — far ones swap in beyond LOD_DIST
+    this.lod = this.models && MODEL_NAMES.every((n) => assets[n + '_lod1']);
+    const geos = this.models
+      ? [...MODEL_NAMES.map((n) => assets[n].clone()), ...(this.lod ? MODEL_NAMES.map((n) => assets[n + '_lod1'].clone()) : [])]
+      : TYPE_GEOMS.map((make) => make());
+    this.meshes = geos.map((geo, t) => {
       const mesh = new THREE.InstancedMesh(geo, this.material, capacity);
       const st = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 2), 2);
       st.setUsage(THREE.DynamicDrawUsage);
@@ -234,16 +247,25 @@ export class VehicleView {
   }
 
   /** consume a worker frame */
-  update(frame) {
-    const counts = [0, 0, 0];
+  update(frame, cam = null) {
+    const counts = this.meshes.map(() => 0);
     const { cars, ids, count } = frame;
+    const LOD_D2 = 70 * 70;
+    const farOffset = this.lod ? MODEL_NAMES.length : 0;
     this.byId.clear();
     for (let i = 0; i < count; i++) {
       const o = i * 8;
       const typeSeed = cars[o + 5];
       const type = Math.min(2, Math.floor(typeSeed));
-      const mesh = this.meshes[type];
-      const k = counts[type]++;
+      let model = this.models ? modelFor(type, typeSeed - type) : type;
+      if (farOffset && cam) {
+        const dx = cars[o] - cam.x;
+        const dz = cars[o + 2] - cam.z;
+        const dy = cars[o + 1] - cam.y;
+        if (dx * dx + dy * dy + dz * dz > LOD_D2) model += farOffset;
+      }
+      const mesh = this.meshes[model];
+      const k = counts[model]++;
       if (k >= this.capacity) continue;
       const flags = cars[o + 6];
       const hidden = (flags & 8) !== 0;
@@ -264,7 +286,7 @@ export class VehicleView {
       mesh.userData.ids[k] = ids[i];
       this.byId.set(ids[i], { x: cars[o], y: cars[o + 1], z: cars[o + 2], yaw: cars[o + 3], type });
     }
-    for (let t = 0; t < 3; t++) {
+    for (let t = 0; t < this.meshes.length; t++) {
       const mesh = this.meshes[t];
       mesh.count = Math.min(counts[t], this.capacity);
       mesh.instanceMatrix.needsUpdate = true;
@@ -431,7 +453,9 @@ function tramMaterial() {
         {
           float rear = step(7.5, vState);
           float brake = step(1.5, mod(vState, 4.0));
-          if (vLight > 1.5 && vLight < 2.5) {
+          if (vLight > 0.5 && vLight < 1.5) {
+            totalEmissiveRadiance += vec3(1.0, 0.06, 0.03) * (0.15 + uNight * 0.9 + brake * 2.0) * rear;
+          } else if (vLight > 1.5 && vLight < 2.5) {
             // headlights at the front cab, red tail lights at the rear cab
             vec3 head = vec3(1.0, 0.95, 0.85) * (0.08 + uNight * 3.0);
             vec3 tail = vec3(1.0, 0.06, 0.03) * (0.2 + uNight * 1.2 + brake * 2.5);
@@ -450,7 +474,7 @@ function tramMaterial() {
 }
 
 export class TramView {
-  constructor(scene, services, capacity = 80) {
+  constructor(scene, services, capacity = 80, assets = null) {
     this.capacity = capacity;
     const mat = tramMaterial();
     const make = (geo, n, name) => {
@@ -469,8 +493,9 @@ export class TramView {
       scene.add(mesh);
       return mesh;
     };
-    this.cabs = make(tramSection(true, false), capacity * 2, 'tram-cabs');
-    this.mids = make(tramSection(false, true), capacity, 'tram-mids');
+    const useModels = assets?.tram_cab && assets?.tram_mid;
+    this.cabs = make(useModels ? assets.tram_cab.clone() : tramSection(true, false), capacity * 2, 'tram-cabs');
+    this.mids = make(useModels ? assets.tram_mid.clone() : tramSection(false, true), capacity, 'tram-mids');
     this.colors = services.map((sv) => new THREE.Color(sv.colour ?? '#8a93a3'));
     this.byId = new Map();
   }
@@ -547,20 +572,22 @@ function personPart(geo, color, partId, region) {
 }
 
 function personGeometry() {
+  // plain boxes + a low-poly head: ~150 triangles, cheap enough for thousands
+  const pb = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
   const parts = [];
   for (const [sx, id] of [[-1, 1], [1, 2]]) {
-    parts.push(personPart(box(0.15, 0.82, 0.17, sx * 0.1, 0.5, 0, 0.05), 0xffffff, id, 2)); // leg
-    parts.push(personPart(box(0.15, 0.09, 0.27, sx * 0.1, 0.05, 0.04, 0.03), 0x2a2522, id, 0)); // shoe
+    parts.push(personPart(pb(0.15, 0.82, 0.17, sx * 0.1, 0.5, 0), 0xffffff, id, 2)); // leg
+    parts.push(personPart(pb(0.15, 0.09, 0.27, sx * 0.1, 0.05, 0.04), 0x2a2522, id, 0)); // shoe
   }
-  parts.push(personPart(box(0.4, 0.62, 0.24, 0, 1.21, 0, 0.09), 0xffffff, 0, 1)); // torso
-  parts.push(personPart(box(0.36, 0.12, 0.22, 0, 0.92, 0, 0.05), 0xffffff, 0, 2)); // hips
+  parts.push(personPart(pb(0.4, 0.62, 0.24, 0, 1.21, 0), 0xffffff, 0, 1)); // torso
+  parts.push(personPart(pb(0.36, 0.12, 0.22, 0, 0.92, 0), 0xffffff, 0, 2)); // hips
   for (const [sx, id] of [[-1, 3], [1, 4]]) {
-    parts.push(personPart(box(0.11, 0.56, 0.12, sx * 0.255, 1.18, 0, 0.05), 0xffffff, id, 1)); // sleeve
-    parts.push(personPart(box(0.09, 0.1, 0.1, sx * 0.255, 0.86, 0, 0.04), 0xd5a888, id, 0)); // hand
+    parts.push(personPart(pb(0.11, 0.56, 0.12, sx * 0.255, 1.18, 0), 0xffffff, id, 1)); // sleeve
+    parts.push(personPart(pb(0.09, 0.1, 0.1, sx * 0.255, 0.86, 0), 0xd5a888, id, 0)); // hand
   }
-  parts.push(personPart(new THREE.CylinderGeometry(0.055, 0.06, 0.08, 6).translate(0, 1.56, 0), 0xd5a888, 0, 0)); // neck
-  parts.push(personPart(new THREE.SphereGeometry(0.115, 10, 8).scale(1, 1.12, 1.02).translate(0, 1.7, 0.01), 0xd5a888, 0, 0)); // head
-  parts.push(personPart(new THREE.SphereGeometry(0.122, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 1.72, -0.01), 0x2b2017, 0, 0)); // hair
+  parts.push(personPart(new THREE.CylinderGeometry(0.055, 0.06, 0.08, 5).translate(0, 1.56, 0), 0xd5a888, 0, 0)); // neck
+  parts.push(personPart(new THREE.IcosahedronGeometry(0.12, 1).scale(0.95, 1.12, 1).translate(0, 1.7, 0.01), 0xd5a888, 0, 0)); // head
+  parts.push(personPart(new THREE.SphereGeometry(0.126, 7, 3, 0, Math.PI * 2, 0, Math.PI * 0.5).translate(0, 1.73, -0.01), 0x2b2017, 0, 0)); // hair
   return mergeGeometries(parts);
 }
 
@@ -713,7 +740,7 @@ function signalHeadGeometry() {
 
 export class SignalView {
   /** heads: one per signalized approach (junction stop lines + mid-block stops) */
-  constructor(scene, net) {
+  constructor(scene, net, assets = null) {
     const heads = [];
     const p = {};
     for (const d of net.dirlinks) {
@@ -721,7 +748,7 @@ export class SignalView {
       for (const st of d.stops) heads.push({ d, s: st.s, ctrl: st.ctrl, phase: st.phase });
     }
     this.heads = heads;
-    const geo = signalHeadGeometry();
+    const geo = assets?.signal ? assets.signal.clone() : signalHeadGeometry();
     const state = new THREE.InstancedBufferAttribute(new Float32Array(heads.length), 1);
     state.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('iLamp', state);

@@ -19,7 +19,7 @@ const KEYS = [
     lightAz: 283, lightEl: 7, lightColor: 0xff9248, lightIntensity: 1.35,
     hemiSky: 0x55628e, hemiGround: 0x4a3c2c, hemiIntensity: 0.55,
     zenith: 0x1c2b4d, horizon: 0xff9d5c, fog: 0x3a3a55, fogDensity: 0.00012,
-    windowGlow: 1.05, litRatio: 0.45, floodGlow: 0.3, lampOpacity: 0.85,
+    windowGlow: 0.85, litRatio: 0.45, floodGlow: 0.2, lampOpacity: 0.85,
     starAlpha: 0.25, exposure: 1.05, sunGlow: 1.0, clouds: 0.3, envIntensity: 0.6,
   },
   {
@@ -27,7 +27,7 @@ const KEYS = [
     lightAz: 115, lightEl: 40, lightColor: 0x93aadd, lightIntensity: 0.45,
     hemiSky: 0x222e52, hemiGround: 0x191713, hemiIntensity: 0.42,
     zenith: 0x05080f, horizon: 0x131c33, fog: 0x0a0e1a, fogDensity: 0.00013,
-    windowGlow: 1.7, litRatio: 0.55, floodGlow: 0.55, lampOpacity: 1.0,
+    windowGlow: 1.15, litRatio: 0.5, floodGlow: 0.32, lampOpacity: 1.0,
     starAlpha: 1.0, exposure: 1.12, sunGlow: 0.35, clouds: 0.08, envIntensity: 0.4,
   },
 ];

@@ -217,7 +217,8 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
           float lit = step(1.0 - u_litRatio, h);
           float coolMix = step(0.92, fract(h * 13.0));
           vec3 winCol = mix(vec3(1.0, 0.62, 0.30), vec3(0.72, 0.80, 1.0), coolMix);
-          float flicker = 0.85 + 0.15 * fract(h * 31.0);
+          // rooms differ: reading lamp, TV glow, ceiling light
+          float flicker = 0.4 + 0.6 * fract(h * 31.0);
           totalEmissiveRadiance += winCol * (pane * lit * isWall * flicker) * u_windowGlow;
           float falloff = mix(0.4, exp(-max(vWin.y, 0.0) * 0.06), isWall);
           totalEmissiveRadiance += vec3(1.0, 0.74, 0.42) * vExtra.z * falloff * u_floodGlow;
