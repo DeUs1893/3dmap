@@ -320,7 +320,10 @@ export function buildRoads(roads, rails) {
     for (const piece of clipPathToRect(projectRing(rail.path), rect)) {
       const pts = densifyPath(piece, 12);
       if (pts.length < 2) continue;
-      const ys = pts.map((p) => groundY(p.x, p.y) + 0.5);
+      // on bridges the track rides the deck arch (as the trams do)
+      const ys = rail.bridge
+        ? pathHeights(pts, { bridge: true }).map((y) => y + 0.1)
+        : pts.map((p) => groundY(p.x, p.y) + 0.5);
       appendRibbon(arrays, pts, ys, rail.tram ? 2.5 : 3.2, RAIL_COLOR, false, 8);
       if (rail.tram) tramPaths.push({ pts, ys });
     }

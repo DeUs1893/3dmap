@@ -15,8 +15,12 @@ import { fetchOSM, parseOSM } from './osm.js';
 import { buildBuildings } from './buildings.js';
 import { loadLOD2 } from './lod2.js';
 import { buildRoads } from './roads.js';
-import { makeGlowTexture, buildLamps, TrafficSystem } from './lights.js';
-import { buildTravelGraph, AgentSystem, CarLights, buildCarMesh, buildPersonMesh } from './agents.js';
+import { makeGlowTexture, buildLamps, clampPointSize } from './lights.js';
+import { buildRoadNetwork } from './sim/network.js';
+import { buildTramNetwork } from './sim/tramnet.js';
+import { buildPedNetwork } from './sim/pednet.js';
+import { SimClient } from './sim/client.js';
+import { VehicleView, VehicleGlow, SignalView, RouteLine, TramView, PedView, lightUniforms } from './sim/render.js';
 import { prepareWater, waterUniforms } from './water.js';
 import { buildGreenery, treeUniforms } from './greenery.js';
 import { Atmosphere } from './sky.js';
@@ -221,44 +225,29 @@ async function boot() {
   const glowTex = makeGlowTexture();
   const lamps = buildLamps(data.roads, glowTex);
   scene.add(lamps);
-  // living city: cars and pedestrians traveling a real street graph
-  setStatus('Belebe die Stadt …');
-  const carGraph = buildTravelGraph(data.roads, (r) => r <= 3, 7);
-  const pedGraph = buildTravelGraph(data.roads, (r) => r >= 3 && r <= 6, 5);
-  const carCount = isMobile ? 70 : 220;
-  const pedCount = isMobile ? 110 : 380;
-  const cars = new AgentSystem(carGraph, buildCarMesh(carCount), {
-    count: carCount,
-    speedMin: 6,
-    speedMax: 11,
-    spawnWeight: (e) => (e.rank <= 1 ? 2.5 : 1),
-  });
-  scene.add(cars.mesh);
-  const people = new AgentSystem(pedGraph, buildPersonMesh(pedCount), {
-    count: pedCount,
-    speedMin: 0.9,
-    speedMax: 1.7,
-    pauseChance: 0.02,
-    pauseMax: 18,
-    bob: 0.04,
-    spawnWeight: (e) => (e.rank === 4 ? 6 : e.rank === 6 ? 2 : 1),
-  });
-  scene.add(people.mesh);
-  const carLights = new CarLights(cars, glowTex);
-  scene.add(carLights.points);
-  const trams = new TrafficSystem(tramPaths, glowTex, {
-    metersPerVehicle: 600,
-    maxCount: 24,
-    minCount: 2,
-    speedMin: 5,
-    speedMax: 9,
-    size: 8,
-    colorForward: 0xfff0b8,
-    colorBackward: 0xfff0b8,
-    heightOffset: 2.2,
-    name: 'trams',
-  });
-  scene.add(trams.points);
+  // living city: a microscopic traffic simulation on the real lane network
+  // (worker thread), plus pedestrians on the footway graph
+  setStatus('Belebe die Stadt: Spurnetz, Ampeln, Routen …');
+  const duskMinutes = findDuskMinutes(ORIGIN.lat, ORIGIN.lon);
+  const roadNet = buildRoadNetwork(data, groundY);
+  console.info(
+    `[sim] ${roadNet.dirlinks.length} Fahrstreifen-Abschnitte, ${roadNet.connectors.length} Abbiegepfade, ` +
+      `${roadNet.signals.length} Ampelsteuerungen, ${roadNet.gates.length} Stadtein-/ausfahrten`
+  );
+  const tramNet = buildTramNetwork(data, groundY, roadNet);
+  console.info(`[sim] ${tramNet.services.length} Straßenbahn-Linienwege, ${tramNet.stops.length} Haltestellen`);
+  const pedNet = buildPedNetwork(data, groundY, roadNet, tramNet);
+  console.info(`[sim] Fußwegenetz: ${pedNet.edges.length} Wege, ${pedNet.dests.length} Ziele`);
+  const peakVehicles = isMobile ? 280 : 900;
+  const peakPeds = isMobile ? 600 : 2600;
+  const sim = new SimClient(roadNet, { minutes: duskMinutes, peakVehicles, peakPeds, seed: 20261004, tramNet, pedNet });
+  const tramView = new TramView(scene, tramNet.services, 80);
+  const pedView = new PedView(scene, Math.round(peakPeds * 1.4));
+  const vehicles = new VehicleView(scene, Math.round(peakVehicles * 1.6));
+  const vehicleGlow = new VehicleGlow(scene, glowTex, clampPointSize, Math.round(peakVehicles * 1.6));
+  const signalView = new SignalView(scene, roadNet);
+  const routeLine = new RouteLine(scene);
+  await Promise.race([sim.ready, new Promise((r) => setTimeout(r, 12000))]);
 
   const atmosphere = new Atmosphere(scene, renderer);
   if (isMobile) {
@@ -266,8 +255,7 @@ async function boot() {
     waterUniforms.u_reflStrength.value = 0; // planar reflection pass off by default
   }
   atmosphere.registerLampMaterial(lamps.material, 0.9);
-  atmosphere.registerLampMaterial(carLights.points.material, 1);
-  atmosphere.registerLampMaterial(trams.points.material, 1);
+  atmosphere.registerLampMaterial(vehicleGlow.points.material, 1);
 
   // weather, birds, soundscape
   const weather = new WeatherSystem(scene, atmosphere, isMobile);
@@ -337,10 +325,30 @@ async function boot() {
     const m = String(Math.round(minutes % 60)).padStart(2, '0');
     timeLabel.textContent = `${h}:${m}`;
   };
+  // the slider jumps the simulation clock; while it runs, the clock drives
+  // sun, sky and street lights
+  let dragging = false;
+  slider.addEventListener('pointerdown', () => (dragging = true));
+  window.addEventListener('pointerup', () => (dragging = false));
   slider.addEventListener('input', (e) => applyClock(Number(e.target.value)));
-  const duskMinutes = findDuskMinutes(ORIGIN.lat, ORIGIN.lon);
+  slider.addEventListener('change', (e) => sim.setClock(Number(e.target.value)));
   slider.value = String(duskMinutes);
   applyClock(duskMinutes);
+  let lastClock = duskMinutes;
+
+  // ---------- simulation speed ----------
+  const speedBtns = [...document.querySelectorAll('.sim-speed button')];
+  const setSpeed = (v) => {
+    sim.paused = v === 0;
+    if (v > 0) sim.timeScale = v;
+    speedBtns.forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === v));
+    document.querySelector('.live-dot').classList.toggle('paused', v === 0);
+  };
+  for (const b of speedBtns) b.addEventListener('click', () => setSpeed(Number(b.dataset.speed)));
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.code === 'KeyP' && !e.repeat) setSpeed(sim.paused ? sim.timeScale : 0);
+  });
 
   // ---------- weather UI ----------
   const wxButtons = [...document.querySelectorAll('.wx-btn')];
@@ -392,10 +400,10 @@ async function boot() {
   });
   $('set-traffic').addEventListener('change', (e) => {
     const on = e.target.checked;
-    cars.mesh.visible = on;
-    people.mesh.visible = on;
-    carLights.points.visible = on;
-    trams.points.visible = on;
+    vehicles.setVisible(on);
+    vehicleGlow.points.visible = on;
+    pedView.setVisible(on);
+    tramView.setVisible(on);
   });
   $('set-birds').addEventListener('change', (e) => {
     birdsEnabled = e.target.checked;
@@ -549,6 +557,7 @@ async function boot() {
       camera.lookAt(rig.orbit.target);
       slider.value = viewMatch[3];
       applyClock(Number(viewMatch[3]));
+      sim.setClock(Number(viewMatch[3]));
       restoredView = true;
     }
   }
@@ -635,6 +644,123 @@ async function boot() {
       .forEach((b) => b.classList.toggle('on', b.dataset.weather === mode));
   };
 
+  // ---------- live simulation HUD, picking, inspector, follow cam ----------
+  const fmtInt = (n) => Math.round(n).toLocaleString('de-DE');
+  let hudFrame = 0;
+  function updateSimHud(f) {
+    if (hudFrame++ % 10) return;
+    $('st-cars').textContent = fmtInt(f.stats.vehicles);
+    $('st-speed').textContent = f.stats.avgSpeed.toFixed(0);
+    $('st-wait').textContent = fmtInt(f.stats.waiting);
+    $('st-trams').textContent = f.stats.trams !== undefined ? fmtInt(f.stats.trams) : '–';
+    $('st-peds').textContent = f.stats.peds !== undefined ? fmtInt(f.stats.peds) : '–';
+    const h = Math.floor(f.minutes / 60);
+    const m = Math.floor(f.minutes % 60);
+    $('sim-clock').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+
+  const inspectCard = $('inspect-card');
+  let inspected = null; // { kind, id }
+  let following = false;
+  let followPos = null;
+  const closeInspect = () => {
+    inspected = null;
+    following = false;
+    followPos = null;
+    $('ins-follow').classList.remove('on');
+    inspectCard.classList.add('hidden');
+    routeLine.set(null);
+  };
+  $('inspect-close').addEventListener('click', closeInspect);
+  $('ins-follow').addEventListener('click', () => {
+    following = !following;
+    followPos = null;
+    $('ins-follow').classList.toggle('on', following);
+    if (following && rig.mode !== 'orbit') rig.setMode('orbit');
+  });
+  const fmtDur = (s) => (s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, '0')} s`);
+  async function refreshInspect() {
+    if (!inspected) return;
+    const info = await sim.inspect(inspected.kind, inspected.id);
+    if (!inspected) return;
+    if (!info) {
+      $('ins-status').textContent = 'hat das Ziel erreicht';
+      routeLine.set(null);
+      following = false;
+      $('ins-follow').classList.remove('on');
+      return;
+    }
+    $('ins-kind').textContent = info.kind === 'car' ? 'Fahrzeug' : info.kind === 'tram' ? 'Straßenbahn' : 'Passant';
+    $('ins-title').textContent = info.title ?? info.type;
+    $('ins-status').textContent = info.status;
+    const rows = info.rows ?? [
+      ['Tempo', `${Math.round(info.speed)} km/h (erlaubt ${Math.round(info.limit)})`],
+      ['Straße', info.street ?? '—'],
+      ['Ziel', info.dest],
+      ['Unterwegs', fmtDur(info.age)],
+      ['Strecke', `${(info.dist / 1000).toFixed(2)} km`],
+    ];
+    const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+    $('ins-rows').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join('');
+    routeLine.set(info.route);
+  }
+  setInterval(refreshInspect, 1000);
+
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  let downAt = null;
+  renderer.domElement.addEventListener('pointerdown', (e) => (downAt = { x: e.clientX, y: e.clientY }));
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    if (!downAt || rig.mode !== 'orbit') return;
+    const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
+    downAt = null;
+    if (moved > 5) return;
+    ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    for (const m of vehicles.meshes) m.boundingSphere = null;
+    const carHit = vehicles.pick(raycaster);
+    const tramHit = tramView.pick(raycaster);
+    const pedHit = pedView.pick(raycaster);
+    const cands = [
+      carHit && { ...carHit, kind: 'car' },
+      tramHit && { ...tramHit, kind: 'tram' },
+      pedHit && { ...pedHit, kind: 'ped' },
+    ].filter(Boolean);
+    if (!cands.length) return;
+    cands.sort((a, b) => a.distance - b.distance);
+    const hit = cands[0];
+    inspected = { kind: hit.kind, id: hit.id };
+    following = false;
+    $('ins-follow').classList.remove('on');
+    wikiCard.classList.add('hidden');
+    inspectCard.classList.remove('hidden');
+    refreshInspect();
+  });
+
+  // follow cam: the orbit target rides along, the user can still orbit/zoom
+  function followTick() {
+    if (!following || !inspected) return;
+    const p = (inspected.kind === 'tram' ? tramView : inspected.kind === 'ped' ? pedView : vehicles).byId.get(inspected.id);
+    if (!p) return;
+    const target = new THREE.Vector3(p.x, p.y + 1.2, p.z);
+    if (!followPos) {
+      followPos = target.clone();
+      const back = new THREE.Vector3(-Math.sin(p.yaw), 0, -Math.cos(p.yaw));
+      rig.flight = null;
+      const far = inspected.kind === 'tram' ? 34 : inspected.kind === 'ped' ? 7 : 16;
+      camera.position.copy(target).addScaledVector(back, far).add(new THREE.Vector3(0, far * 0.45, 0));
+      rig.orbit.target.copy(target);
+      return;
+    }
+    const delta = target.clone().sub(followPos);
+    followPos.copy(target);
+    camera.position.add(delta);
+    rig.orbit.target.add(delta);
+  }
+
+  // test hooks for the simulation
+  window.__sim = { client: sim, vehicles, trams: tramView, peds: pedView, tramNet, pedNet, net: roadNet, inspect: (id, kind = 'car') => { inspected = { kind, id }; inspectCard.classList.remove('hidden'); refreshInspect(); }, follow: (on) => { following = on; followPos = null; } };
+
   // ---------- loop ----------
   renderer.domElement.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
@@ -663,10 +789,25 @@ async function boot() {
     tour.update(dt);
     atmosphere.track(rig.orbit.target);
     atmosphere.updateEnvironment();
-    cars.update(dt, clock.elapsedTime);
-    people.update(dt, clock.elapsedTime);
-    carLights.update();
-    trams.update(dt);
+    // ---- simulation ----
+    sim.tick(dt);
+    const simFrame = sim.takeFrame();
+    if (simFrame) {
+      vehicles.update(simFrame);
+      vehicleGlow.update(simFrame);
+      signalView.update(simFrame.signals);
+      tramView.update(simFrame.trams);
+      pedView.update(simFrame.peds);
+      updateSimHud(simFrame);
+      if (!dragging && Math.abs(simFrame.minutes - lastClock) > 0.04) {
+        lastClock = simFrame.minutes;
+        applyClock(simFrame.minutes);
+        slider.value = String(Math.round(simFrame.minutes));
+      }
+    }
+    lightUniforms.uNight.value = THREE.MathUtils.smoothstep(atmosphere.time, 0.3, 0.62);
+    lightUniforms.uBlink.value = performance.now() % 760 < 400 ? 1 : 0;
+    followTick();
     treeUniforms.uTime.value = clock.elapsedTime;
     bells.update();
     waterUniforms.u_time.value += dt;

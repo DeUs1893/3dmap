@@ -886,3 +886,249 @@ body.touring #tour-hint {
     bottom: 44px;
   }
 }
+
+/* ---------- Live simulation ---------- */
+.sim-speed {
+  display: flex;
+  gap: 2px;
+  margin-left: 4px;
+  padding: 2px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sim-speed button {
+  min-width: 30px;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  color: #aab3c8;
+  font: 600 11px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.sim-speed button svg {
+  width: 13px;
+  height: 13px;
+}
+
+.sim-speed button:hover {
+  color: var(--ink);
+}
+
+.sim-speed button.on {
+  background: var(--accent);
+  color: #1a1206;
+}
+
+#sim-card {
+  top: 84px;
+  left: 26px;
+  width: 268px;
+  padding: 12px 14px 10px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  backdrop-filter: blur(14px);
+}
+
+#sim-card h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #cfd6e4;
+}
+
+#sim-card h3 em {
+  margin-left: auto;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.6);
+  animation: livepulse 2s infinite;
+}
+
+.live-dot.paused {
+  background: #8b93a7;
+  animation: none;
+}
+
+@keyframes livepulse {
+  0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.55); }
+  70% { box-shadow: 0 0 0 7px rgba(74, 222, 128, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+}
+
+.sim-stats {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.sim-stats div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.sim-stats b {
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.sim-stats span {
+  font-size: 9.5px;
+  color: #8b93a7;
+}
+
+.sim-hint {
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: #6b7489;
+  text-align: center;
+}
+
+#inspect-card {
+  position: fixed;
+  z-index: 26;
+  left: 26px;
+  bottom: 64px;
+  width: min(300px, calc(100vw - 40px));
+  padding: 16px 18px 14px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  backdrop-filter: blur(16px);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+#inspect-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+#inspect-close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ins-kind {
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent-2);
+}
+
+#ins-title {
+  margin-top: 2px;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.ins-status {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--accent);
+}
+
+#ins-rows {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 12px;
+  margin-top: 12px;
+  font-size: 12.5px;
+}
+
+#ins-rows dt {
+  color: #8b93a7;
+}
+
+#ins-rows dd {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-actions {
+  margin-top: 14px;
+  display: flex;
+  gap: 8px;
+}
+
+.ins-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font: 500 12.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.ins-actions button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ins-actions button.on {
+  background: var(--accent);
+  color: #1a1206;
+  border-color: transparent;
+}
+
+@media (max-width: 760px) {
+  #sim-card {
+    top: 60px;
+    left: 10px;
+    width: 230px;
+    padding: 9px 10px 8px;
+  }
+  .sim-hint {
+    display: none;
+  }
+  .sim-speed button {
+    min-width: 24px;
+    padding: 0 4px;
+  }
+  #inspect-card {
+    left: 10px;
+    bottom: 170px;
+  }
+}

@@ -1,0 +1,72 @@
+// Simulation worker: owns the traffic state, advances it on request and
+// streams compact pose buffers back to the render thread.
+import { Simulation } from './core.js';
+
+let sim = null;
+let carCap = 0;
+
+function frame() {
+  const n = sim.vehicles.length;
+  if (n > carCap) carCap = Math.ceil(n * 1.25) + 64;
+  const cars = new Float32Array(carCap * 8);
+  const ids = new Int32Array(carCap);
+  const count = sim.writeCars(cars, ids);
+  const signals = sim.signalStates(new Uint8Array(sim.net.signals.length));
+  const out = {
+    type: 'frame',
+    minutes: sim.minutes,
+    count,
+    cars,
+    ids,
+    signals,
+    stats: {
+      vehicles: count,
+      avgSpeed: sim.stats.avgSpeed * 3.6,
+      waiting: sim.stats.waiting,
+      arrived: sim.stats.arrived,
+      stuck: sim.stats.stuck,
+    },
+  };
+  const transfer = [cars.buffer, ids.buffer, signals.buffer];
+  if (sim.trams) {
+    const t = sim.trams.write();
+    out.trams = t;
+    transfer.push(t.buf.buffer, t.ids.buffer);
+    out.stats.trams = t.count;
+  }
+  if (sim.peds) {
+    const p = sim.peds.write();
+    out.peds = p;
+    transfer.push(p.buf.buffer, p.ids.buffer);
+    out.stats.peds = p.count;
+  }
+  postMessage(out, transfer);
+}
+
+onmessage = (e) => {
+  const msg = e.data;
+  try {
+    if (msg.type === 'init') {
+      const t0 = performance.now();
+      sim = new Simulation(msg.net, msg.opts);
+      postMessage({ type: 'ready', ms: performance.now() - t0, signals: msg.net.signals.length });
+      frame();
+    } else if (msg.type === 'advance') {
+      const t0 = performance.now();
+      // never fall behind more than ~6 simulated minutes per request
+      sim.advance(Math.min(msg.dt, 360), msg.dt > 30 ? 0.4 : 0.2);
+      sim.lastStepMs = performance.now() - t0;
+      frame();
+    } else if (msg.type === 'setClock') {
+      sim.setClock(msg.minutes);
+      frame();
+    } else if (msg.type === 'inspect') {
+      postMessage({ type: 'inspect', req: msg.req, info: sim.inspectAny(msg.kind, msg.id) });
+    } else if (msg.type === 'config') {
+      if (msg.peakVehicles) sim.peakVehicles = msg.peakVehicles;
+      if (msg.peakPeds && sim.peds) sim.peds.peak = msg.peakPeds;
+    }
+  } catch (err) {
+    postMessage({ type: 'error', message: err.message, stack: err.stack });
+  }
+};

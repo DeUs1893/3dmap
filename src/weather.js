@@ -27,6 +27,10 @@ export const WEATHER_PRESETS = {
  */
 export function weatherize(mat, opts = {}) {
   const prev = mat.onBeforeCompile;
+  // three caches programs by onBeforeCompile.toString() — identical for every
+  // wrapped material, so key on the wrapped hook + options instead
+  const prevKey = mat.customProgramCacheKey.call(mat);
+  mat.customProgramCacheKey = () => `wx|${JSON.stringify(opts)}|${prevKey}`;
   mat.onBeforeCompile = (shader, renderer) => {
     prev?.call(mat, shader, renderer);
     Object.assign(shader.uniforms, weatherUniforms);
