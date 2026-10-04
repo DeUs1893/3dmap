@@ -820,7 +820,7 @@ export class RouteLine {
     this.geo = new THREE.BufferGeometry();
     this.mesh = new THREE.Mesh(
       this.geo,
-      new THREE.MeshBasicMaterial({ color: 0x7fd4ff, transparent: true, opacity: 0.75, depthWrite: false, fog: false, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0x7fd4ff, transparent: true, opacity: 0.6, depthWrite: false, depthTest: false, fog: false, side: THREE.DoubleSide, toneMapped: false })
     );
     this.mesh.renderOrder = 5;
     this.mesh.frustumCulled = false;

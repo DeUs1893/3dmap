@@ -265,7 +265,10 @@ async function boot() {
   const vehicles = new VehicleView(scene, Math.round(peakVehicles * 1.6), assets);
   const vehicleGlow = new VehicleGlow(scene, glowTex, clampPointSize, Math.round(peakVehicles * 1.6));
   const signalView = new SignalView(scene, roadNet, assets);
-  const routeLine = new RouteLine(scene);
+  // the route is a navigation overlay drawn after post-processing (GTAO would
+  // darken a hovering ribbon) and stays visible behind buildings
+  const overlayScene = new THREE.Scene();
+  const routeLine = new RouteLine(overlayScene);
   await Promise.race([sim.ready, new Promise((r) => setTimeout(r, 12000))]);
 
   const atmosphere = new Atmosphere(scene, renderer);
@@ -871,6 +874,12 @@ async function boot() {
     }
 
     composer.render();
+    if (routeLine.mesh.visible) {
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      renderer.render(overlayScene, camera);
+      renderer.autoClear = true;
+    }
     labelRenderer.render(scene, camera);
   }
 }
