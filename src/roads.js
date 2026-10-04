@@ -4,6 +4,11 @@ import { getMapRect } from './geo.js';
 import { groundY } from './terrain.js';
 import { projectRing, densifyPath, clipPathToRect } from './polyutil.js';
 import { weatherize } from './weather.js';
+import { isCarRoad, roadLayout } from './roadlayout.js';
+
+// roads are clipped this far outside the data bbox (the traffic network uses the same)
+export const ROAD_RECT_MARGIN = 450;
+const NO_LANES = [0, 0, 0];
 
 const ROAD_COLORS = {
   0: new THREE.Color(0x575b63),
@@ -34,18 +39,22 @@ function createRoadMaterial() {
         '#include <common>',
         `#include <common>
         attribute vec3 aRoad;
-        varying vec3 vRoad;`
+        attribute vec3 aLane;
+        varying vec3 vRoad;
+        varying vec3 vLane;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vRoad = aRoad;`
+        vRoad = aRoad;
+        vLane = aLane;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vRoad;
+        varying vec3 vLane;
         float roadHash(vec2 p) {
           return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
         }`
@@ -72,16 +81,33 @@ function createRoadMaterial() {
               float cobble = 0.93 + 0.14 * roadHash(floor(vec2(u * 2.4, v * 8.0)) + 31.0);
               diffuseColor.rgb *= cobble;
             }
-            // dashed center line on driving roads
-            if (rank < 2.5) {
-              float dash = step(fract(u / 9.0), 0.55);
-              float line = (1.0 - smoothstep(0.025, 0.06, abs(v))) * dash;
-              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72, 0.72, 0.66), line * 0.8);
-            }
-            // solid edge lines on primaries
-            if (rank < 1.5) {
-              float edge = 1.0 - smoothstep(0.02, 0.05, abs(abs(v) - 0.8));
-              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.62, 0.58), edge * 0.55);
+            // lane markings matching the simulated lanes (vLane = lanes fwd,
+            // lanes bwd, lane width in v units): direction divider, dashed
+            // lane separators (3 m line / 6 m gap), edge lines on primaries
+            float nF = vLane.x;
+            float nB = vLane.y;
+            float lw = vLane.z;
+            if (rank < 2.5 && nF + nB > 0.5) {
+              float fw = max(fwidth(v), 1e-4);
+              float hw = 0.019 * lw;
+              float dash = step(fract(u / 9.0), 0.34);
+              float mark = 0.0;
+              float vd = (nB - nF) * 0.5 * lw;
+              if (nF > 0.5 && nB > 0.5) {
+                float solid = step(3.5, nF + nB);
+                float d = 1.0 - smoothstep(hw - fw, hw + fw, abs(v - vd));
+                mark = max(mark, d * mix(dash, 1.0, solid));
+              }
+              for (int k = 1; k < 4; k++) {
+                float fk = float(k);
+                if (fk < nF) mark = max(mark, (1.0 - smoothstep(hw - fw, hw + fw, abs(v - (vd + fk * lw)))) * dash);
+                if (fk < nB) mark = max(mark, (1.0 - smoothstep(hw - fw, hw + fw, abs(v - (vd - fk * lw)))) * dash);
+              }
+              if (rank < 1.5) {
+                float edgeV = (nF + nB) * 0.5 * lw - hw * 1.5;
+                mark = max(mark, 1.0 - smoothstep(hw - fw, hw + fw, abs(abs(v) - edgeV)));
+              }
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.74, 0.69), mark * 0.85);
             }
             // light curb seam
             float curb = smoothstep(0.9, 0.985, abs(v));
@@ -98,7 +124,7 @@ function createRoadMaterial() {
  * Computes deck heights for a densified path. Bridges span level between
  * their abutments with a slight arch; normal roads follow the terrain.
  */
-function pathHeights(pts, road) {
+export function pathHeights(pts, road) {
   const ys = new Array(pts.length);
   if (road.bridge && pts.length >= 2) {
     const y0 = groundY(pts[0].x, pts[0].y) + 0.4;
@@ -116,8 +142,8 @@ function pathHeights(pts, road) {
   return ys;
 }
 
-function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7) {
-  const { pos, col, idx, road } = arrays;
+function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneInfo = NO_LANES) {
+  const { pos, col, idx, road, lane } = arrays;
   const n = pts.length;
   if (n < 2) return;
   const half = width / 2;
@@ -140,6 +166,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7) {
     pos.push(pts[i].x - px * half, ys[i], pts[i].y - pz * half);
     col.push(color.r, color.g, color.b, color.r, color.g, color.b);
     road.push(u, 1, rank, u, -1, rank);
+    lane.push(...laneInfo, ...laneInfo);
   }
   for (let i = 0; i < n - 1; i++) {
     const a = start + i * 2;
@@ -162,6 +189,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7) {
           color.r * 0.55, color.g * 0.55, color.b * 0.55
         );
         road.push(0, 0, 7, 0, 0, 7);
+        lane.push(0, 0, 0, 0, 0, 0);
       }
       for (let i = 0; i < n - 1; i++) {
         const a = s0 + i * 2;
@@ -184,6 +212,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7) {
         pos.push(x, y, z, x, y - depth, z);
         col.push(BRIDGE_SIDE.r, BRIDGE_SIDE.g, BRIDGE_SIDE.b, BRIDGE_SIDE.r * 0.6, BRIDGE_SIDE.g * 0.6, BRIDGE_SIDE.b * 0.6);
         road.push(0, 0, 7, 0, 0, 7);
+        lane.push(0, 0, 0, 0, 0, 0);
       }
       for (let i = 0; i < n - 1; i++) {
         const a = s0 + i * 2;
@@ -200,6 +229,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7) {
         pos.push(x, y, z, x, y + parapetH, z);
         col.push(PARAPET.r * 0.8, PARAPET.g * 0.8, PARAPET.b * 0.8, PARAPET.r, PARAPET.g, PARAPET.b);
         road.push(0, 0, 7, 0, 0, 7);
+        lane.push(0, 0, 0, 0, 0, 0);
       }
       for (let i = 0; i < n - 1; i++) {
         const a = s0 + i * 2;
@@ -211,7 +241,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7) {
 
 // Stone piers from the deck down into the riverbed, every ~26 m
 function appendPiers(arrays, pts, ys, width) {
-  const { pos, col, idx, road } = arrays;
+  const { pos, col, idx, road, lane } = arrays;
   const lengths = [0];
   for (let i = 1; i < pts.length; i++) lengths.push(lengths[i - 1] + pts[i].distanceTo(pts[i - 1]));
   const total = lengths[lengths.length - 1];
@@ -246,6 +276,7 @@ function appendPiers(arrays, pts, ys, width) {
       pos.push(cx, yTop, cz, cx, yBottom, cz);
       col.push(PIER.r, PIER.g, PIER.b, PIER.r * 0.55, PIER.g * 0.55, PIER.b * 0.55);
       road.push(0, 0, 7, 0, 0, 7);
+      lane.push(0, 0, 0, 0, 0, 0);
     }
     for (let k = 0; k < 4; k++) {
       const a = s0 + k * 2;
@@ -256,10 +287,10 @@ function appendPiers(arrays, pts, ys, width) {
 }
 
 export function buildRoads(roads, rails) {
-  const arrays = { pos: [], col: [], idx: [], road: [] };
+  const arrays = { pos: [], col: [], idx: [], road: [], lane: [] };
   const trafficPaths = [];
   const tramPaths = [];
-  const rect = getMapRect(450);
+  const rect = getMapRect(ROAD_RECT_MARGIN);
 
   const statueSpots = [];
   for (const road of roads) {
@@ -269,7 +300,12 @@ export function buildRoads(roads, rails) {
       if (pts.length < 2) continue;
       const ys = pathHeights(pts, road);
       const color = ROAD_COLORS[road.rank] ?? ROAD_COLORS[5];
-      appendRibbon(arrays, pts, ys, road.width, color, road.bridge, road.rank);
+      let laneInfo = NO_LANES;
+      if (road.tags && isCarRoad(road.tags)) {
+        const lay = roadLayout(road.tags);
+        laneInfo = [lay.lanesF, lay.lanesB, lay.laneWidth / (road.width / 2)];
+      }
+      appendRibbon(arrays, pts, ys, road.width, color, road.bridge, road.rank, laneInfo);
       if (road.bridge) {
         appendPiers(arrays, pts, ys, road.width);
         if (road.name && /mainbr/i.test(road.name)) {
@@ -294,6 +330,7 @@ export function buildRoads(roads, rails) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(arrays.pos, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(arrays.col, 3));
   geo.setAttribute('aRoad', new THREE.Float32BufferAttribute(arrays.road, 3));
+  geo.setAttribute('aLane', new THREE.Float32BufferAttribute(arrays.lane, 3));
   geo.setIndex(arrays.idx);
   geo.computeVertexNormals();
 

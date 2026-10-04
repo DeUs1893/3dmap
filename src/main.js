@@ -164,7 +164,7 @@ async function boot() {
   }, 250);
   let osmJson;
   try {
-    osmJson = await fetchOSM(setStatus);
+    osmJson = await fetchOSM(setStatus, import.meta.env.BASE_URL ?? './');
   } finally {
     clearInterval(creepTimer);
   }
@@ -618,6 +618,8 @@ async function boot() {
 
   // hooks for automated visual tests
   window.__APP_READY = true;
+  window.__geo = { project, groundY };
+  window.__passes = { gtao, bloom, scene, camera };
   window.__teleport = (cx, cy, cz, tx, ty, tz) => {
     rig.flight = null;
     camera.position.set(cx, cy, cz);

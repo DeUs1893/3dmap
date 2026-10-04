@@ -666,10 +666,14 @@ body.touring #tour-hint {
   right: 16px;
   font-size: 10.5px;
   color: #6b7489;
+}
+
+.hud-attribution a {
+  color: inherit;
   text-decoration: none;
 }
 
-.hud-attribution:hover {
+.hud-attribution a:hover {
   color: #aab3c8;
 }
 

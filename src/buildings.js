@@ -106,7 +106,7 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
         attribute vec2 aWin;
         attribute vec4 aExtra;
         varying vec2 vWin;
-        varying vec4 vExtra;
+        flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
         varying vec3 vWPos;`
       )
       .replace(
@@ -124,7 +124,7 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
         uniform float u_litRatio;
         uniform float u_floodGlow;
         varying vec2 vWin;
-        varying vec4 vExtra;
+        flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
         varying vec3 vWPos;
         float winHash(vec2 cell, float seed) {
           return fract(sin(dot(cell + seed * 91.7, vec2(12.9898, 78.233))) * 43758.5453);
@@ -153,13 +153,12 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // shared per-fragment facade frame: face normal + world-space wall uv
-        // (baked u stretches on side walls; the world tangent never does)
+        // facade frame: face normal (roof tiles only) + wall uv. The wall uv
+        // is baked per vertex in a building-local frame — deriving it per
+        // pixel from world coordinates (~2 km from the origin) amplified
+        // derivative noise into flickering, speckled window edges.
         vec3 wbFaceN = normalize(cross(dFdx(vWPos), dFdy(vWPos)));
-        vec2 wbWinUv = vec2(
-          dot(vWPos.xz, normalize(vec2(-wbFaceN.z, wbFaceN.x) + vec2(1e-5, 0.0))),
-          vWin.y
-        );
+        vec2 wbWinUv = vWin;
         {
           float wall = vExtra.y;
           // grounded base, storey ledges and plaster grain keep facades from looking sterile

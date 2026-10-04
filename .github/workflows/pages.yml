@@ -25,6 +25,23 @@ jobs:
       - run: npm ci
         env:
           PUPPETEER_SKIP_DOWNLOAD: '1'
+      # Official Bavarian LoD2 buildings + DGM1 terrain (CC BY 4.0) are too big
+      # for git — bake them here once and reuse them from the Actions cache.
+      # If the download fails, the app falls back to OSM buildings + coarse terrain.
+      - name: Cache baked geodata
+        id: geodata
+        uses: actions/cache@v4
+        with:
+          path: |
+            public/data/lod2.bin
+            public/data/lod2.json
+            public/data/terrain-dgm1.bin
+            public/data/terrain-dgm1.json
+          key: geodata-v1-${{ hashFiles('tools/bake-lod2.mjs', 'tools/bake-dgm1.mjs', 'src/utm.js', 'src/geo.js') }}
+      - name: Bake LoD2 + DGM1
+        if: steps.geodata.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: npm run bake-dgm1 && npm run bake-lod2
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

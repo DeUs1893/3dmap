@@ -13,6 +13,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "bake-terrain": "node tools/bake-terrain.mjs",
+    "bake-osm": "node tools/bake-osm.mjs",
     "test": "node test/smoke.mjs",
     "bake-lod2": "node tools/bake-lod2.mjs",
     "bake-dgm1": "node tools/bake-dgm1.mjs",

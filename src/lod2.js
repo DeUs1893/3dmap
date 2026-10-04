@@ -55,6 +55,85 @@ function buildTypeIndex(osmBuildings) {
   };
 }
 
+// Window-grid u for wall triangles: meters along the wall's horizontal
+// tangent. Triangles are grouped into facades (same tangent + same plane),
+// and each facade's grid is centered on it, so window columns never get cut
+// at the corners. The tangent sign is canonicalized so mixed source winding
+// can't mirror the grid between the two triangles of one facade, and the
+// small building-local values keep float precision (the old world-space u
+// flickered at window edges).
+const WIN_CELL = 2.7; // must match the facade shader's column width
+function rebaseWallU(pos, win, flag, start, count, cx, cz) {
+  const tris = []; // [t, angle, plane]
+  for (let t = start; t + 2 < start + count; t += 3) {
+    if (!flag[t]) continue;
+    const a = t * 3;
+    const ux = pos[a + 3] - pos[a], uy = pos[a + 4] - pos[a + 1], uz = pos[a + 5] - pos[a + 2];
+    const vx = pos[a + 6] - pos[a], vy = pos[a + 7] - pos[a + 1], vz = pos[a + 8] - pos[a + 2];
+    const nx = uy * vz - uz * vy;
+    const nz = ux * vy - uy * vx;
+    let tx = -nz;
+    let tz = nx;
+    const len = Math.hypot(tx, tz);
+    if (len < 1e-6) {
+      tx = 1;
+      tz = 0;
+    } else {
+      tx /= len;
+      tz /= len;
+    }
+    if (tx < -1e-4 || (Math.abs(tx) <= 1e-4 && tz < 0)) {
+      tx = -tx;
+      tz = -tz;
+    }
+    const plane = (pos[a] - cx) * tz - (pos[a + 2] - cz) * tx;
+    tris.push({ t, tx, tz, angle: Math.atan2(tz, tx), plane });
+  }
+  // Facades = clusters with tolerance (2° / 0.3 m), not rounded bins: nearly
+  // coincident duplicate surfaces in the source data must land in the same
+  // facade, or their differing grids z-fight into visible speckle.
+  const facades = [];
+  tris.sort((p, q) => p.angle - q.angle);
+  let i0 = 0;
+  for (let i = 1; i <= tris.length; i++) {
+    if (i < tris.length && tris[i].angle - tris[i - 1].angle < 0.035) continue;
+    const group = tris.slice(i0, i).sort((p, q) => p.plane - q.plane);
+    let j0 = 0;
+    for (let j = 1; j <= group.length; j++) {
+      if (j < group.length && group[j].plane - group[j - 1].plane < 0.3) continue;
+      facades.push(group.slice(j0, j));
+      j0 = j;
+    }
+    i0 = i;
+  }
+  for (const facade of facades) {
+    // one shared tangent per facade: 0.1 m quantization tilts the individual
+    // triangles slightly, which would offset the grid along their diagonal
+    let tx = 0;
+    let tz = 0;
+    for (const f of facade) {
+      tx += f.tx;
+      tz += f.tz;
+    }
+    const tl = Math.hypot(tx, tz) || 1;
+    tx /= tl;
+    tz /= tl;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const { t } of facade) {
+      for (let k = 0; k < 3; k++) {
+        const i = t + k;
+        const u = (pos[i * 3] - cx) * tx + (pos[i * 3 + 2] - cz) * tz;
+        win[i * 2] = u;
+        if (u < min) min = u;
+        if (u > max) max = u;
+      }
+    }
+    const shift = min + ((max - min) % WIN_CELL) / 2;
+    for (const { t } of facade) for (let k = 0; k < 3; k++) win[(t + k) * 2] -= shift;
+  }
+}
+
 export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null) {
   let meta;
   let bin;
@@ -156,6 +235,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       extra[i * 4 + 2] = flood * (isWall ? 1 : 0.7);
       extra[i * 4 + 3] = eaveForWindows;
     }
+    rebaseWallU(pos, win, qFlag, b.s, b.n, b.cx, b.cz);
   }
 
   // corrupt source surfaces (2D posLists, parser slips) yield triangles spanning

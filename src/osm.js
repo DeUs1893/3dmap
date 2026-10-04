@@ -1,5 +1,6 @@
 import { MAP_BBOX, OSM_CACHE_KEY, OVERPASS_ENDPOINTS } from './config.js';
 import { hash01 } from './geo.js';
+import { ROAD_CLASSES, roadLayout } from './roadlayout.js';
 
 // ---------------------------------------------------------------------------
 // Fetch + cache
@@ -7,7 +8,7 @@ import { hash01 } from './geo.js';
 
 export function buildQuery() {
   const b = `${MAP_BBOX.south},${MAP_BBOX.west},${MAP_BBOX.north},${MAP_BBOX.east}`;
-  return `[out:json][timeout:120];
+  return `[out:json][timeout:180];
 (
   way["building"](${b});
   relation["building"](${b});
@@ -30,8 +31,64 @@ export function buildQuery() {
   way["amenity"="parking"](${b});
   way["landuse"~"^(residential|commercial|retail|industrial|garages)$"](${b});
   relation["landuse"~"^(residential|commercial|retail|industrial|garages)$"](${b});
+  node["highway"~"^(traffic_signals|crossing|stop|give_way|street_lamp|bus_stop|mini_roundabout)$"](${b});
+  node["railway"~"^(tram_stop|tram_crossing|tram_level_crossing|level_crossing|crossing)$"](${b});
+  node["public_transport"="stop_position"](${b});
+  node["natural"="tree"](${b});
+  node["amenity"~"^(restaurant|cafe|bar|pub|fast_food|biergarten|ice_cream|nightclub|university|college|school|library|theatre|cinema|arts_centre|place_of_worship|marketplace|parking|townhall|hospital|pharmacy|bank|post_office)$"](${b});
+  node["shop"](${b});
+  node["tourism"~"^(attraction|museum|hotel|viewpoint|gallery|artwork)$"](${b});
+  relation["type"="restriction"](${b});
+  relation["route"="tram"](${b});
 );
 out geom;`;
+}
+
+// Tags the app actually reads — everything else is dropped when baking.
+const KEEP_TAG = /^(name|ref|colour|building|building:part|building:levels|building:min_level|building:height|building:colour|height|min_height|roof:shape|roof:height|roof:colour|highway|railway|public_transport|tram|bus|oneway|oneway:.*|lanes|lanes:forward|lanes:backward|lanes:both_ways|turn:lanes|turn:lanes:forward|turn:lanes:backward|maxspeed|maxspeed:forward|maxspeed:backward|junction|bridge|tunnel|layer|access|motor_vehicle|motorcar|vehicle|foot|psv|service|area|sidewalk|sidewalk:both|sidewalk:left|sidewalk:right|footway|crossing|crossing:signals|traffic_signals|traffic_signals:direction|direction|natural|water|waterway|width|leisure|landuse|place|amenity|shop|tourism|cuisine|opening_hours|leaf_type|genus|type|route|restriction|restriction:.*|except|from|to|network|operator)$/;
+
+/**
+ * Shrinks a raw Overpass response to what the app consumes: whitelisted
+ * tags, 7-decimal coordinates (~1 cm), node refs only on network ways and
+ * no member geometry on relations (their ways are fetched separately).
+ */
+export function trimOSM(json) {
+  const r7 = (v) => Math.round(v * 1e7) / 1e7;
+  const tags = (t) => {
+    if (!t) return undefined;
+    const out = {};
+    for (const [k, v] of Object.entries(t)) if (KEEP_TAG.test(k)) out[k] = v;
+    return out;
+  };
+  const elements = [];
+  for (const el of json.elements) {
+    const t = tags(el.tags);
+    if (el.type === 'node') {
+      elements.push({ type: 'node', id: el.id, lat: r7(el.lat), lon: r7(el.lon), tags: t });
+    } else if (el.type === 'way') {
+      const out = { type: 'way', id: el.id, tags: t, geometry: el.geometry?.map((g) => ({ lat: r7(g.lat), lon: r7(g.lon) })) };
+      if (el.tags?.highway || el.tags?.railway) out.nodes = el.nodes;
+      elements.push(out);
+    } else if (el.type === 'relation') {
+      const isNet = el.tags?.type === 'restriction' || el.tags?.route === 'tram';
+      elements.push({
+        type: 'relation',
+        id: el.id,
+        tags: t,
+        members: (el.members ?? []).map((m) => {
+          const o = { type: m.type, ref: m.ref, role: m.role };
+          if (m.type === 'node' && m.lat !== undefined) {
+            o.lat = r7(m.lat);
+            o.lon = r7(m.lon);
+          } else if (!isNet && m.geometry) {
+            o.geometry = m.geometry.map((g) => ({ lat: r7(g.lat), lon: r7(g.lon) }));
+          }
+          return o;
+        }),
+      });
+    }
+  }
+  return { elements };
 }
 
 function idbOpen() {
@@ -69,7 +126,18 @@ async function idbSet(key, value) {
   }
 }
 
-export async function fetchOSM(onStatus = () => {}) {
+export async function fetchOSM(onStatus = () => {}, baseUrl = './') {
+  // baked snapshot (npm run bake-osm) — instant and independent of Overpass
+  try {
+    onStatus('Lade Stadtdaten …');
+    const res = await fetch(`${baseUrl}data/osm.json`);
+    if (res.ok) {
+      const json = await res.json();
+      if (json.elements?.length > 100) return json;
+    }
+  } catch {
+    /* no snapshot — fall back to cache / live query */
+  }
   const cached = await idbGet(OSM_CACHE_KEY);
   if (cached) {
     onStatus('Stadtdaten aus lokalem Cache …');
@@ -191,24 +259,6 @@ function buildingHeight(tags, id) {
   return 9 + hash01(id) * 7;
 }
 
-const ROAD_CLASSES = {
-  motorway: { width: 11, rank: 0 },
-  trunk: { width: 11, rank: 0 },
-  primary: { width: 9.5, rank: 1 },
-  secondary: { width: 8, rank: 1 },
-  tertiary: { width: 7, rank: 2 },
-  unclassified: { width: 5.5, rank: 3 },
-  residential: { width: 5.5, rank: 3 },
-  living_street: { width: 5, rank: 3 },
-  pedestrian: { width: 4.5, rank: 4 },
-  service: { width: 3.5, rank: 5 },
-  track: { width: 2.5, rank: 6 },
-  cycleway: { width: 2, rank: 6 },
-  footway: { width: 2, rank: 6 },
-  path: { width: 1.6, rank: 6 },
-  steps: { width: 2, rank: 6 },
-};
-
 function parseMinHeight(tags) {
   const m = parseHeightMeters(tags.min_height);
   if (m !== null) return m;
@@ -231,6 +281,10 @@ export function parseOSM(json) {
   const waterPolys = [];
   const riverLines = [];
   const greens = [];
+  // simulation layer
+  const points = []; // tagged nodes: signals, crossings, stops, lamps, trees, POIs
+  const tramRoutes = [];
+  const restrictions = [];
 
   const pushBuilding = (list, el, outer, holes, typeTag) => {
     const tags = el.tags;
@@ -251,6 +305,34 @@ export function parseOSM(json) {
   for (const el of json.elements) {
     const tags = el.tags ?? {};
 
+    if (el.type === 'node') {
+      if (el.tags) points.push({ id: el.id, lon: el.lon, lat: el.lat, tags });
+      continue;
+    }
+    if (el.type === 'relation' && tags.route === 'tram') {
+      tramRoutes.push({
+        id: el.id,
+        ref: tags.ref ?? tags.name ?? '?',
+        name: tags.name ?? null,
+        from: tags.from ?? null,
+        to: tags.to ?? null,
+        colour: tags.colour ?? null,
+        members: el.members ?? [],
+      });
+      continue;
+    }
+    if (el.type === 'relation' && tags.type === 'restriction') {
+      const r = tags.restriction ?? tags['restriction:motorcar'] ?? tags['restriction:motor_vehicle'];
+      const m = (role, type) => (el.members ?? []).filter((x) => x.role === role && x.type === type).map((x) => x.ref);
+      const from = m('from', 'way');
+      const via = m('via', 'node');
+      const to = m('to', 'way');
+      if (r && from.length === 1 && via.length === 1 && to.length === 1) {
+        restrictions.push({ kind: r, from: from[0], via: via[0], to: to[0] });
+      }
+      continue;
+    }
+
     const isPart = tags['building:part'] && tags['building:part'] !== 'no';
     if (isPart || tags.building) {
       const list = isPart ? parts : buildings;
@@ -267,26 +349,42 @@ export function parseOSM(json) {
       continue;
     }
 
-    if (el.type === 'way' && tags.highway) {
+    // pedestrian/footway *areas* are squares, handled with the ground layers below
+    const isWalkArea = tags.area === 'yes' && (tags.highway === 'pedestrian' || tags.highway === 'footway');
+    if (el.type === 'way' && tags.highway && !isWalkArea) {
       const cls = ROAD_CLASSES[tags.highway];
       if (!cls) continue;
       const path = wayRing(el);
       if (path.length < 2) continue;
+      const layout = roadLayout(tags);
       roads.push({
         id: el.id,
         path,
-        width: cls.width,
+        nodes: el.nodes ?? null,
+        tags,
+        highway: tags.highway,
+        width: layout.width,
         rank: cls.rank,
         bridge: tags.bridge === 'yes' || tags.bridge === 'viaduct',
-        tunnel: tags.tunnel === 'yes',
-        name: tags.name ?? null,
+        tunnel: tags.tunnel === 'yes' || tags.tunnel === 'building_passage' ? true : false,
+        name: tags.name ?? tags.ref ?? null,
       });
       continue;
     }
 
     if (el.type === 'way' && (tags.railway === 'rail' || tags.railway === 'tram')) {
       const path = wayRing(el);
-      if (path.length >= 2) rails.push({ id: el.id, path, tram: tags.railway === 'tram' });
+      if (path.length >= 2) {
+        rails.push({
+          id: el.id,
+          path,
+          nodes: el.nodes ?? null,
+          tags,
+          tram: tags.railway === 'tram',
+          bridge: tags.bridge === 'yes' || tags.bridge === 'viaduct',
+          tunnel: tags.tunnel === 'yes',
+        });
+      }
       continue;
     }
 
@@ -391,5 +489,5 @@ export function parseOSM(json) {
     }
   }
 
-  return { buildings, parts, roads, rails, waterPolys, riverLines, greens };
+  return { buildings, parts, roads, rails, waterPolys, riverLines, greens, points, tramRoutes, restrictions };
 }
