@@ -17,6 +17,8 @@ import { loadLOD2 } from './lod2.js';
 import { buildRoads } from './roads.js';
 import { makeGlowTexture, clampPointSize } from './lights.js';
 import { loadAssets } from './sim/assets.js';
+import { loadSurfaceTextures } from './textures.js';
+import { buildSidewalks, sidewalkMaterial, buildMarkings } from './streetscape.js';
 import { placeLamps, buildLampMeshes, bakeLightMap, receiveLampLight, lampUniforms } from './sim/lamps.js';
 import { buildRoadNetwork } from './sim/network.js';
 import { buildTramNetwork } from './sim/tramnet.js';
@@ -25,6 +27,7 @@ import { SimClient } from './sim/client.js';
 import { VehicleView, VehicleGlow, SignalView, RouteLine, TramView, PedView, lightUniforms } from './sim/render.js';
 import { prepareWater, waterUniforms } from './water.js';
 import { buildGreenery, treeUniforms } from './greenery.js';
+import { builtUpField } from './groundsurface.js';
 import { Atmosphere } from './sky.js';
 import { CameraRig } from './cameraRig.js';
 import { buildCollisionIndex } from './collision.js';
@@ -160,6 +163,7 @@ async function boot() {
   setStatus('Lade Geländemodell …');
   setProgress(0.04);
   // Blender-built models load in parallel with the geodata
+  const texPromise = loadSurfaceTextures(import.meta.env.BASE_URL ?? './');
   const assetsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/assets.glb`).catch((e) => {
     console.warn('[assets] Modelle nicht geladen — prozedurale Fallbacks', e);
     return null;
@@ -191,21 +195,22 @@ async function boot() {
     `${data.waterPolys.length} Wasserpolygone, ${data.riverLines.length} Flusslinien`
   );
   const water = prepareWater(data.waterPolys, data.riverLines);
-  const { mesh: terrainMesh, bounds } = buildTerrainMesh(water.mask);
+  const surfaceTex = await texPromise;
+  const { mesh: terrainMesh, bounds } = buildTerrainMesh(water.mask, surfaceTex, surfaceTex ? builtUpField(data.buildings) : null);
   scene.add(terrainMesh);
   scene.add(water.build());
   setProgress(0.58);
   await new Promise((r) => requestAnimationFrame(r));
 
   setStatus('Asphaltiere Straßen …');
-  const { mesh: roadMesh, trafficPaths, tramPaths, statues } = buildRoads(data.roads, data.rails);
+  const { mesh: roadMesh, trafficPaths, tramPaths, statues } = buildRoads(data.roads, data.rails, surfaceTex);
   scene.add(roadMesh);
   if (statues) scene.add(statues);
   setProgress(0.66);
   await new Promise((r) => requestAnimationFrame(r));
 
   setStatus('Pflanze Bäume …');
-  const greenery = buildGreenery(data.greens);
+  const greenery = buildGreenery(data.greens, surfaceTex);
   scene.add(greenery.mesh);
   if (greenery.trees) scene.add(greenery.trees);
   setProgress(0.72);
@@ -213,7 +218,7 @@ async function boot() {
 
   // Surveyed LoD2 models (if baked) replace the extruded OSM buildings
   setStatus('Suche amtliche LoD2-Modelle …');
-  const lod2 = await loadLOD2(import.meta.env.BASE_URL ?? './', data.buildings, water.mask);
+  const lod2 = await loadLOD2(import.meta.env.BASE_URL ?? './', data.buildings, water.mask, surfaceTex);
   let buildingCount;
   let buildingMaterial = null;
   if (lod2) {
@@ -226,7 +231,7 @@ async function boot() {
     const renderBuildings = data.buildings.filter((b) => !b.hasParts).concat(data.parts);
     buildingCount = renderBuildings.length;
     setStatus(`Errichte ${renderBuildings.length.toLocaleString('de-DE')} Gebäude …`);
-    const buildingMesh = await buildBuildings(renderBuildings, (f) => setProgress(0.72 + f * 0.22));
+    const buildingMesh = await buildBuildings(renderBuildings, (f) => setProgress(0.72 + f * 0.22), surfaceTex);
     scene.add(buildingMesh);
     buildingMaterial = buildingMesh.material;
   }
@@ -249,6 +254,17 @@ async function boot() {
   setStatus('Belebe die Stadt: Spurnetz, Ampeln, Routen …');
   const duskMinutes = findDuskMinutes(ORIGIN.lat, ORIGIN.lon);
   const roadNet = buildRoadNetwork(data, groundY);
+  // streetscape on the same geometry the cars drive on
+  const sidewalks = buildSidewalks(roadNet, groundY);
+  const sidewalkMesh = new THREE.Mesh(sidewalks.geo, receiveLampLight(sidewalkMaterial(surfaceTex)));
+  sidewalkMesh.receiveShadow = true;
+  sidewalkMesh.castShadow = false;
+  sidewalkMesh.name = 'sidewalks';
+  scene.add(sidewalkMesh);
+  const markings = buildMarkings(roadNet);
+  receiveLampLight(markings.mesh.material);
+  scene.add(markings.mesh);
+  console.info(`[street] Gehwege mit ${sidewalks.corners} Eckausrundungen, ${markings.zebras} Zebrastreifen, ${markings.stops} Haltelinien`);
   console.info(
     `[sim] ${roadNet.dirlinks.length} Fahrstreifen-Abschnitte, ${roadNet.connectors.length} Abbiegepfade, ` +
       `${roadNet.signals.length} Ampelsteuerungen, ${roadNet.gates.length} Stadtein-/ausfahrten`

@@ -68,6 +68,29 @@ function bridgeHeights(groundY) {
   };
 }
 
+/** which sides (relative to the way direction) carry a sidewalk */
+export function sidewalkSides(tags) {
+  const v = (k) => tags[k];
+  const yes = (x) => x === 'yes' || x === 'both';
+  let left = null;
+  let right = null;
+  const sw = v('sidewalk');
+  if (sw === 'both' || sw === 'yes') left = right = true;
+  else if (sw === 'left') { left = true; right = false; }
+  else if (sw === 'right') { left = false; right = true; }
+  else if (sw === 'no' || sw === 'none' || sw === 'separate') left = right = false;
+  if (v('sidewalk:both')) left = right = yes(v('sidewalk:both'));
+  if (v('sidewalk:left')) left = yes(v('sidewalk:left'));
+  if (v('sidewalk:right')) right = yes(v('sidewalk:right'));
+  if (left === null || right === null) {
+    // untagged: urban streets have sidewalks, ramps/service/through roads don't
+    const urban = /^(primary|secondary|tertiary|unclassified|residential)$/.test(tags.highway);
+    if (left === null) left = urban;
+    if (right === null) right = urban;
+  }
+  return { left, right };
+}
+
 const angleBetween = (a, b) => Math.atan2(a.x * b.z - a.z * b.x, a.x * b.x + a.z * b.z); // + = right turn
 
 // ---------------------------------------------------------------------------
@@ -855,7 +878,23 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
   return {
     osmNode: nodeIndex, // OSM node id → (joined) junction index
     nodes: nodes.map((n) => ({ x: n.x, z: n.z, y: n.y, boundary: n.boundary, signal: n.signal })),
-    links: links.map((L) => ({ a: L.a, b: L.b, dl: L.dl, name: L.name, rank: L.rank, tunnel: L.tunnel, len: L.pl.len })),
+    links: links.map((L) => ({
+      a: L.a,
+      b: L.b,
+      dl: L.dl,
+      name: L.name,
+      rank: L.rank,
+      tunnel: L.tunnel,
+      len: L.pl.len,
+      // streetscape (sidewalks, markings) — the main thread uses these, the worker ignores them
+      internal: !!L.internal,
+      hw: L.hw,
+      bridge: L.bridge,
+      width: L.layout.width,
+      sidewalk: sidewalkSides(L.tags),
+      surface: L.tags.surface ?? null,
+      pl: L.pl, // a → b (shared with the forward dirlink)
+    })),
     dirlinks,
     movements,
     connectors,

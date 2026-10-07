@@ -4,6 +4,7 @@
 // pedestrians interact with cars (junction mouths, zebras, pedestrian lights).
 import { project, getMapRect } from '../geo.js';
 import { isCarRoad, isFootRoad } from '../roadlayout.js';
+import { sidewalkSides } from './network.js';
 import { makePolyline, samplePose } from './geom.js';
 import { LANDMARKS } from '../config.js';
 
@@ -46,7 +47,10 @@ export function buildPedNetwork(data, groundY, roadNet, tramNet = null, opts = {
     if (!road.nodes || !road.tags || road.tunnel || !isFootRoad(road.tags)) continue;
     if (road.nodes.length !== road.path.length) continue;
     const car = isCarRoad(road.tags);
-    if (car && road.tags.sidewalk === 'no') continue;
+    // sidewalks only where OSM says there are any (sides relative to the way)
+    const sides = car ? sidewalkSides(road.tags) : null;
+    if (car && !sides.left && !sides.right) continue;
+    const sideSign = !car || (sides.left && sides.right) ? 0 : sides.right ? 1 : -1;
     const pts = road.path.map(([lon, lat], i) => {
       const p = project(lon, lat);
       return { id: road.nodes[i], x: p.x, z: p.z };
@@ -55,11 +59,11 @@ export function buildPedNetwork(data, groundY, roadNet, tramNet = null, opts = {
     for (const p of pts) {
       if (inside(p)) cur.push(p);
       else {
-        if (cur.length >= 2) pieces.push({ road, pts: cur, car });
+        if (cur.length >= 2) pieces.push({ road, pts: cur, car, sideSign });
         cur = [];
       }
     }
-    if (cur.length >= 2) pieces.push({ road, pts: cur, car });
+    if (cur.length >= 2) pieces.push({ road, pts: cur, car, sideSign });
   }
 
   const usage = new Map();
@@ -118,7 +122,8 @@ export function buildPedNetwork(data, groundY, roadNet, tramNet = null, opts = {
           return y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * 1.6;
         });
       } else {
-        ys = xs.map((x, k) => groundY(x, zs[k]) + (pc.car ? 0.3 : 0.42));
+        // sidewalks: road surface (+0.4) plus the curb (streetscape.js CURB_H)
+        ys = xs.map((x, k) => groundY(x, zs[k]) + (pc.car ? 0.54 : 0.42));
       }
       const pl = makePolyline(xs, zs, ys);
       if (pl.len < 1) continue;
@@ -133,7 +138,8 @@ export function buildPedNetwork(data, groundY, roadNet, tramNet = null, opts = {
         pl,
         car: pc.car,
         // lateral room: sidewalks sit beyond the carriageway, paths are narrow
-        side: pc.car ? width / 2 + 1.25 : Math.max(0, width / 2 - 0.45),
+        side: pc.car ? width / 2 + 1.0 : Math.max(0, width / 2 - 0.45),
+        sideSign: pc.sideSign ?? 0,
         cost: pl.len * (pc.car ? 1.2 : hw === 'steps' ? 1.6 : hw === 'pedestrian' ? 0.85 : 1),
         name: pc.road.name ?? null,
         bridge: pc.road.bridge,

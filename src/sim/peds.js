@@ -199,7 +199,8 @@ export class PedSystem {
   sideOffset(e, prefer) {
     if (e.car) {
       if (prefer !== null && prefer !== undefined) return prefer;
-      return (this.rand() < 0.5 ? -1 : 1) * (e.side + this.rand() * 0.8);
+      const sgn = e.sideSign || (this.rand() < 0.5 ? -1 : 1);
+      return sgn * (e.side + this.rand() * 0.8);
     }
     return (this.rand() * 2 - 1) * e.side;
   }
@@ -432,7 +433,7 @@ export class PedSystem {
       const dA = Math.hypot(pA.x - ax, pA.z - az);
       const pB = samplePose(e2.pl, s2, -side, this.tmp2);
       const dB = Math.hypot(pB.x - ax, pB.z - az);
-      off2 = dA <= dB ? side : -side;
+      off2 = e2.sideSign ? e2.sideSign * side : dA <= dB ? side : -side;
     } else {
       off2 = Math.max(-e2.side, Math.min(e2.side, p.off));
     }

@@ -10,6 +10,7 @@ import {
   subdivideTriangles,
 } from './polyutil.js';
 import { weatherize } from './weather.js';
+import { COTANGENT_GLSL } from './textures.js';
 
 const WALL_PALETTE = [0xc9b896, 0xbfae90, 0xd2c2a4, 0xb3a288, 0xc4ad9d, 0xa9ab97, 0xcbb6a8, 0xbdb09a].map(
   (c) => new THREE.Color(c)
@@ -89,7 +90,9 @@ export const buildingUniforms = {
   u_floodGlow: { value: 0.3 },
 };
 
-export function createBuildingMaterial(side = THREE.FrontSide) {
+export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
+  const bays = tex?.bays ?? null;
+  const roofTex = tex?.ground?.roof ?? null;
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.82,
@@ -99,14 +102,29 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
   });
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, buildingUniforms);
+    if (bays) {
+      shader.defines = shader.defines ?? {};
+      shader.defines.USE_BAYS = '';
+      shader.uniforms.uBayA = { value: bays.albedo };
+      shader.uniforms.uBayN = { value: bays.normal };
+      shader.uniforms.uBayM = { value: bays.mask };
+    }
+    if (roofTex) {
+      shader.defines = shader.defines ?? {};
+      shader.defines.USE_ROOFTEX = '';
+      shader.uniforms.uRoofA = { value: roofTex.albedo };
+      shader.uniforms.uRoofN = { value: roofTex.normal };
+    }
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         attribute vec2 aWin;
         attribute vec4 aExtra;
+        attribute float aStyle;
         varying vec2 vWin;
         flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
+        flat varying float vStyle;
         varying vec3 vWPos;`
       )
       .replace(
@@ -114,6 +132,7 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
         `#include <begin_vertex>
         vWin = aWin;
         vExtra = aExtra;
+        vStyle = aStyle;
         vWPos = (modelMatrix * vec4(position, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -125,7 +144,18 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
         uniform float u_floodGlow;
         varying vec2 vWin;
         flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
+        flat varying float vStyle;
         varying vec3 vWPos;
+        #ifdef USE_BAYS
+        uniform highp sampler2DArray uBayA;
+        uniform highp sampler2DArray uBayN;
+        uniform highp sampler2DArray uBayM;
+        #endif
+        #ifdef USE_ROOFTEX
+        uniform sampler2D uRoofA;
+        uniform sampler2D uRoofN;
+        #endif
+        ${COTANGENT_GLSL}
         float winHash(vec2 cell, float seed) {
           return fract(sin(dot(cell + seed * 91.7, vec2(12.9898, 78.233))) * 43758.5453);
         }
@@ -148,61 +178,171 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
           float validRow = step(0.9, win.y) * step(win.y, eaveH - 0.8);
           float exists = step(0.1, winHash(cell + 23.0, seed));
           return inWin * validRow * exists;
-        }`
+        }
+        #ifdef USE_BAYS
+        // which facade bay a cell shows (texture array layer):
+        // 0 plain · 1 shutters · 2 baroque · 3 red sandstone · 4 modern · 5 shop · 6 door
+        float bayLayer(vec2 cell, float seed, float style, float eaveH) {
+          float topY = 0.9 + (cell.y + 1.0) * 3.1;
+          if (cell.y < 0.0 || topY > eaveH + 0.6) return 0.0;
+          float b = fract(seed * 7.77);
+          float upper;
+          if (style < 0.5) upper = b < 0.4 ? 1.0 : (b < 0.66 ? 3.0 : (b < 0.84 ? 2.0 : 4.0));
+          else if (style < 1.5) upper = b < 0.7 ? 4.0 : 1.0;
+          else upper = 2.0;
+          if (cell.y < 0.5) {
+            if (winHash(cell + 51.0, seed) > 0.72) return 6.0;
+            if (style < 0.5 && fract(seed * 3.31) < 0.62) return 5.0;
+          }
+          return step(0.1, winHash(cell + 23.0, seed)) * upper;
+        }
+        #endif`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // facade frame: face normal (roof tiles only) + wall uv. The wall uv
+        // facade frame: face normal (faces the camera) + wall uv. The wall uv
         // is baked per vertex in a building-local frame — deriving it per
         // pixel from world coordinates (~2 km from the origin) amplified
         // derivative noise into flickering, speckled window edges.
         vec3 wbFaceN = normalize(cross(dFdx(vWPos), dFdy(vWPos)));
         vec2 wbWinUv = vWin;
+        float bayGlass = 0.0;
+        float bayOn = 0.0;
+        vec4 bayNrm = vec4(0.5, 0.5, 0.5, 1.0);
+        mat3 bayTbn = mat3(1.0);
+        vec2 bayCell = vec2(0.0);
+        float bayLayerId = 0.0;
+        float roofOn = 0.0;
+        vec4 roofNrm = vec4(0.5, 0.5, 0.5, 1.0);
+        mat3 roofTbn = mat3(1.0);
         {
           float wall = vExtra.y;
-          // grounded base, storey ledges and plaster grain keep facades from looking sterile
+          // grounded base keeps facades from looking sterile
           float baseShade = 0.74 + 0.26 * smoothstep(0.0, 5.5, vWin.y);
+          #ifdef USE_BAYS
+          if (wall > 0.5) {
+            vec2 g = (wbWinUv - vec2(0.0, 0.9)) / vec2(2.7, 3.1);
+            bayCell = floor(g);
+            float layer = vExtra.w > 0.5 ? bayLayer(bayCell, vExtra.x, vStyle, vExtra.w) : 0.0;
+            bayLayerId = layer;
+            // tile space in meters, y up; parallax occlusion close to the camera
+            vec2 pm = fract(g) * vec2(2.7, 3.1);
+            bayTbn = cotangentFrame(wbFaceN, vWPos, wbWinUv);
+            vec3 V = normalize(cameraPosition - vWPos);
+            vec3 Vt = vec3(dot(V, bayTbn[0]), dot(V, bayTbn[1]), dot(V, bayTbn[2]));
+            // mip gradients from the continuous grid coordinate: fract() jumps at
+            // every cell border and would pick the coarsest mip there (dark seams)
+            vec2 gx = dFdx(g);
+            vec2 gy = dFdy(g);
+            float dist = length(cameraPosition - vWPos);
+            if (layer > 0.5 && dist < 70.0) {
+              const float STEPS = 14.0;
+              vec2 slope = Vt.xy / max(Vt.z, 0.4);
+              vec2 p = pm + slope * 0.2; // ray enters at the top of the 0.4 m relief
+              vec2 stepUv = -slope * (0.4 / STEPS);
+              float rayH = 1.0;
+              float prevH = 1.0;
+              float prevS = 1.0;
+              for (float i = 0.0; i < STEPS; i += 1.0) {
+                vec2 tc = clamp(p / vec2(2.7, 3.1), 0.002, 0.998);
+                float h = textureGrad(uBayN, vec3(tc.x, 1.0 - tc.y, layer), gx, gy).b;
+                if (h >= rayH) {
+                  // refine between the last two steps
+                  float a = (prevS - prevH) / max(1e-4, (prevS - prevH) - (rayH - h));
+                  p -= stepUv * (1.0 - a);
+                  break;
+                }
+                prevH = h;
+                prevS = rayH;
+                p += stepUv;
+                rayH -= 1.0 / STEPS;
+              }
+              pm = p;
+            }
+            vec2 tc = clamp(pm / vec2(2.7, 3.1), 0.002, 0.998);
+            vec3 tuv = vec3(tc.x, 1.0 - tc.y, layer);
+            vec4 ta = textureGrad(uBayA, tuv, gx, gy);
+            bayNrm = textureGrad(uBayN, tuv, gx, gy);
+            vec4 tm = textureGrad(uBayM, tuv, gx, gy);
+            bayGlass = tm.g;
+            // plaster takes the building's color, frames/stone/glass/doors keep theirs
+            vec3 plaster = diffuseColor.rgb * ta.rgb * baseShade * 1.06;
+            diffuseColor.rgb = mix(ta.rgb, plaster, tm.r);
+            bayOn = 1.0;
+          }
+          #else
           float fy = fract((vWin.y - 0.9) / 3.1);
           float ledge = 1.0 - 0.08 * smoothstep(0.08, 0.0, min(fy, 1.0 - fy));
           float grain = 0.93 +
             0.09 * winNoise(wbWinUv * vec2(0.35, 0.6), vExtra.x + 5.0) +
             0.05 * winNoise(wbWinUv * vec2(1.7, 2.6), vExtra.x + 9.0);
           diffuseColor.rgb *= mix(1.0, baseShade * ledge * grain, wall);
-
-          // daylight windows: recessed glass with frame and sill
           if (wall > 0.5) {
             vec2 g = (wbWinUv - vec2(0.0, 0.9)) / vec2(2.7, 3.1);
             vec2 cell = floor(g);
             vec2 f = fract(g);
             float validRow = step(0.9, vWin.y) * step(vWin.y, vExtra.w - 0.8);
             float exists = step(0.1, winHash(cell + 23.0, vExtra.x)) * validRow;
-            float groundFloor = step(-0.5, cell.y) * step(cell.y, 0.5); // first row above base
+            float groundFloor = step(-0.5, cell.y) * step(cell.y, 0.5);
             float isDoor = groundFloor * step(0.72, winHash(cell + 51.0, vExtra.x));
             float pane = step(0.26, f.x) * step(f.x, 0.74) * step(0.3, f.y) * step(f.y, 0.78) * exists * (1.0 - isDoor);
             float frame = step(0.22, f.x) * step(f.x, 0.78) * step(0.26, f.y) * step(f.y, 0.82) * exists * (1.0 - isDoor) - pane;
             float sill = step(0.2, f.x) * step(f.x, 0.8) * step(0.21, f.y) * step(f.y, 0.255) * exists * (1.0 - isDoor);
             diffuseColor.rgb *= 1.0 - frame * 0.32;
-            // each pane catches the sky a little differently
             float paneTint = 0.85 + 0.3 * winHash(cell + 77.0, vExtra.x);
             vec3 glass = (diffuseColor.rgb * vec3(0.3, 0.34, 0.4) + vec3(0.02, 0.03, 0.05)) * paneTint;
-            glass *= 0.8 + 0.5 * smoothstep(0.3, 0.78, f.y); // sky catch toward the top
+            glass *= 0.8 + 0.5 * smoothstep(0.3, 0.78, f.y);
             diffuseColor.rgb = mix(diffuseColor.rgb, glass, pane * 0.88);
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.35 + vec3(0.035), sill * 0.8);
-            // ground floor: occasional doors instead of windows
             float door = isDoor * step(0.3, f.x) * step(f.x, 0.7) * step(0.0, f.y) * step(f.y, 0.8) * exists;
             vec3 doorCol = mix(vec3(0.16, 0.11, 0.07), vec3(0.2, 0.2, 0.22), step(0.5, winHash(cell + 91.0, vExtra.x)));
             diffuseColor.rgb = mix(diffuseColor.rgb, doorCol, door * 0.92);
           }
+          #endif
 
-          // roof tiles: rows running along the eaves (perpendicular to the slope)
+          // roof tiles: rows running along the eaves, tiles up the slope
           if (wall < 0.5 && abs(wbFaceN.y) < 0.93 && abs(wbFaceN.y) > 0.2) {
             vec2 dir2 = normalize(wbFaceN.xz + vec2(1e-5, 0.0));
+            #ifdef USE_ROOFTEX
+            vec2 ruv = vec2(dot(vWPos.xz, vec2(-dir2.y, dir2.x)), -dot(vWPos.xz, dir2) / max(0.3, abs(wbFaceN.y))) / 1.2;
+            vec4 ra = texture2D(uRoofA, ruv);
+            roofNrm = texture2D(uRoofN, ruv);
+            roofTbn = cotangentFrame(wbFaceN, vWPos, ruv);
+            // keep the building's roof color, take the tile relief/variation from the texture
+            float lum = dot(ra.rgb, vec3(0.2126, 0.7152, 0.0722));
+            diffuseColor.rgb *= clamp(lum / 0.26, 0.45, 1.5);
+            roofOn = 1.0;
+            #else
             float row = fract(dot(vWPos.xz, dir2) / 0.42);
             float tile = 0.93 + 0.07 * smoothstep(0.1, 0.45, abs(row - 0.5) * 2.0);
             float col = 0.97 + 0.05 * winHash(floor(vec2(dot(vWPos.xz, vec2(-dir2.y, dir2.x)) / 0.55, dot(vWPos.xz, dir2) / 0.42)), vExtra.x);
             diffuseColor.rgb *= tile * col;
+            #endif
           }
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.14, bayGlass); // panes mirror the sky, softly`
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, 0.1, bayGlass);`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (bayOn > 0.5) {
+          float nearF = 1.0 - smoothstep(40.0, 160.0, length(vViewPosition));
+          vec3 nw = normalize(bayTbn * unpackNormalRG(bayNrm, 1.2 * nearF));
+          normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
+        } else if (roofOn > 0.5) {
+          float nearF = 1.0 - smoothstep(60.0, 260.0, length(vViewPosition));
+          vec3 nw = normalize(roofTbn * unpackNormalRG(roofNrm, nearF));
+          normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
         }`
       )
       .replace(
@@ -211,14 +351,25 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
         {
           float isWall = vExtra.y;
           float eaveH = vExtra.w;
+          #ifdef USE_BAYS
+          vec2 cell = bayCell;
+          float pane = bayGlass * isWall;
+          #else
           vec2 cell = floor((wbWinUv - vec2(0.0, 0.9)) / vec2(2.7, 3.1));
           float pane = windowMask(wbWinUv, eaveH, vExtra.x);
+          #endif
           float h = winHash(cell, vExtra.x);
           float lit = step(1.0 - u_litRatio, h);
           float coolMix = step(0.92, fract(h * 13.0));
           vec3 winCol = mix(vec3(1.0, 0.62, 0.30), vec3(0.72, 0.80, 1.0), coolMix);
           // rooms differ: reading lamp, TV glow, ceiling light
           float flicker = 0.4 + 0.6 * fract(h * 31.0);
+          #ifdef USE_BAYS
+          // shop windows: dimmer display lighting, brighter under the lintel
+          float shop = step(4.5, bayLayerId) * step(bayLayerId, 5.5);
+          float shopGrad = mix(0.45, 1.0, smoothstep(0.05, 0.95, fract((wbWinUv.y - 0.9) / 3.1)));
+          flicker *= mix(1.0, 0.4 * shopGrad, shop);
+          #endif
           totalEmissiveRadiance += winCol * (pane * lit * isWall * flicker) * u_windowGlow;
           float falloff = mix(0.4, exp(-max(vWin.y, 0.0) * 0.06), isWall);
           totalEmissiveRadiance += vec3(1.0, 0.74, 0.42) * vExtra.z * falloff * u_floodGlow;
@@ -226,6 +377,7 @@ export function createBuildingMaterial(side = THREE.FrontSide) {
       );
     mat.userData.shader = shader;
   };
+  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-v4`;
   return weatherize(mat, { snow: true, wet: true });
 }
 
@@ -413,7 +565,7 @@ function resolveRoof(b, outer, holes, ctx) {
  * Attributes: position, normal, color, aWin (u along wall, v above base),
  * aExtra (seed, isWall, flood, eave height above base)
  */
-export async function buildBuildings(buildings, onProgress = () => {}) {
+export async function buildBuildings(buildings, onProgress = () => {}, tex = null) {
   const pos = [];
   const col = [];
   const win = [];
@@ -556,7 +708,13 @@ export async function buildBuildings(buildings, onProgress = () => {}) {
     }
   }
 
-  const mesh = new THREE.Mesh(geo, createBuildingMaterial());
+  // OSM fallback: old-town style near the Marktplatz, modern elsewhere
+  const markt = project(9.9289, 49.7941);
+  const pa = geo.attributes.position.array;
+  const style = new Float32Array(pa.length / 3);
+  for (let i = 0; i < style.length; i++) style[i] = Math.hypot(pa[i * 3] - markt.x, pa[i * 3 + 2] - markt.z) < 950 ? 0 : 1;
+  geo.setAttribute('aStyle', new THREE.BufferAttribute(style, 1));
+  const mesh = new THREE.Mesh(geo, createBuildingMaterial(THREE.FrontSide, tex));
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.name = 'buildings';

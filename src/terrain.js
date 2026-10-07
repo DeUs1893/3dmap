@@ -3,6 +3,7 @@ import { MAP_BBOX, TERRAIN_MARGIN, BASE_ELEVATION } from './config.js';
 import { project, unproject, noise2D } from './geo.js';
 import { lonLatToUtm } from './utm.js';
 import { weatherize } from './weather.js';
+import { applyGroundSurface, GROUND_KIND, pavedShare } from './groundsurface.js';
 
 let meta = null;
 let grid = null;
@@ -113,9 +114,11 @@ export function groundY(x, z) {
 
 /**
  * Builds the terrain mesh. waterMask(x, z) → waterLevelY | null lets the
- * caller sink the riverbed below the water surface.
+ * caller sink the riverbed below the water surface. With the Blender
+ * surface textures the meadow is textured (dry patches, stony slopes) and
+ * open ground between buildings (builtUp(x, z) → 0..1) turns to paving.
  */
-export function buildTerrainMesh(waterMask = null) {
+export function buildTerrainMesh(waterMask = null, tex = null, builtUp = null) {
   const sw = project(MAP_BBOX.west, MAP_BBOX.south);
   const ne = project(MAP_BBOX.east, MAP_BBOX.north);
   const minX = Math.min(sw.x, ne.x) - TERRAIN_MARGIN;
@@ -136,6 +139,7 @@ export function buildTerrainMesh(waterMask = null) {
 
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
+  const ground = new Float32Array(pos.count * 4);
   const cValley = new THREE.Color(0x2e3527);
   const cHill = new THREE.Color(0x3e4633);
   const cField = new THREE.Color(0x4d4a33); // dry meadow / field patches
@@ -169,11 +173,16 @@ export function buildTerrainMesh(waterMask = null) {
     const rocky = THREE.MathUtils.clamp((slope - 3) / 12, 0, 1);
     tmp.lerp(cRock, rocky * 0.55).multiplyScalar(1 - rocky * 0.18);
     if (isBed) tmp.copy(cBed);
+    ground[i * 4] = isBed ? GROUND_KIND.bed : GROUND_KIND.meadow;
+    ground[i * 4 + 1] = Math.min(1, patch * patch * 1.6);
+    ground[i * 4 + 2] = rocky;
+    ground[i * 4 + 3] = builtUp && !isBed ? pavedShare(x, z, builtUp(x, z)) : 0;
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aGround', new THREE.BufferAttribute(ground, 4));
   geo.computeVertexNormals();
 
   const mat = new THREE.MeshStandardMaterial({
@@ -181,7 +190,8 @@ export function buildTerrainMesh(waterMask = null) {
     roughness: 0.95,
     metalness: 0.0,
   });
-  applyGroundDetail(mat);
+  if (tex) applyGroundSurface(mat, tex);
+  else applyGroundDetail(mat);
   weatherize(mat, { snow: 'ground', wet: true });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;

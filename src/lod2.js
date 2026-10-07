@@ -134,7 +134,15 @@ function rebaseWallU(pos, win, flag, start, count, cx, cz) {
   }
 }
 
-export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null) {
+// facade style by location/type: 0 old town (shutters, sandstone surrounds,
+// shops below), 1 outer districts (modern windows), 2 baroque palaces
+const MARKT = project(9.9289, 49.7941);
+function facadeStyle(cx, cz, osmType, flood) {
+  if (osmType === 'palace' || (flood > 0.35 && isStone(osmType))) return 2;
+  return Math.hypot(cx - MARKT.x, cz - MARKT.z) < 950 ? 0 : 1;
+}
+
+export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null, tex = null) {
   let meta;
   let bin;
   try {
@@ -161,6 +169,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   const col = new Float32Array(n * 3);
   const win = new Float32Array(n * 2);
   const extra = new Float32Array(n * 4);
+  const style = new Float32Array(n);
 
   const landmarkPts = LANDMARKS.map((lm) => ({ ...project(lm.lon, lm.lat), r: lm.floodRadius }));
   const typeAt = buildTypeIndex(osmBuildings);
@@ -218,6 +227,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       .clone()
       .multiplyScalar(0.85 + hash01(Math.round(b.cx * 3 + b.cz)) * 0.3);
     const eaveForWindows = windowsAllowed(osmType, b.eave) ? b.eave : 0;
+    const st = facadeStyle(b.cx, b.cz, osmType, flood);
 
     for (let i = b.s; i < b.s + b.n; i++) {
       pos[i * 3] = qPos[i * 3] / 10 + jx;
@@ -234,6 +244,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       extra[i * 4 + 1] = isWall;
       extra[i * 4 + 2] = flood * (isWall ? 1 : 0.7);
       extra[i * 4 + 3] = eaveForWindows;
+      style[i] = st;
     }
     rebaseWallU(pos, win, qFlag, b.s, b.n, b.cx, b.cz);
   }
@@ -268,6 +279,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('aWin', new THREE.BufferAttribute(win, 2));
   geo.setAttribute('aExtra', new THREE.BufferAttribute(extra, 4));
+  geo.setAttribute('aStyle', new THREE.BufferAttribute(style, 1));
   geo.computeVertexNormals();
 
   // Quantization collapses some sliver triangles to zero area; their normals
@@ -285,7 +297,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   if (repaired) console.info(`[lod2] ${repaired} degenerierte Normalen repariert`);
 
   // surveyed surfaces have mixed winding after triangulation — render both sides
-  const mesh = new THREE.Mesh(geo, createBuildingMaterial(THREE.DoubleSide));
+  const mesh = new THREE.Mesh(geo, createBuildingMaterial(THREE.DoubleSide, tex));
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.name = 'buildings-lod2';

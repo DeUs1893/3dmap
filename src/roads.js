@@ -5,10 +5,27 @@ import { groundY } from './terrain.js';
 import { projectRing, densifyPath, clipPathToRect } from './polyutil.js';
 import { weatherize } from './weather.js';
 import { isCarRoad, roadLayout } from './roadlayout.js';
+import { COTANGENT_GLSL } from './textures.js';
 
 // roads are clipped this far outside the data bbox (the traffic network uses the same)
 export const ROAD_RECT_MARGIN = 450;
 const NO_LANES = [0, 0, 0];
+const NO_SURF = [-1, 0];
+
+// textured surface per OSM surface tag: 0 asphalt, 1 granite setts, 2 paving
+// slabs, 3 gravel/ground (procedural), -1 untextured
+export function surfaceCode(road) {
+  const s = road.tags?.surface ?? '';
+  if (/sett|cobblestone/.test(s)) return 1;
+  if (/paving_stones|concrete:plates|paved/.test(s)) return 2;
+  if (/gravel|compacted|ground|dirt|grass|earth|unpaved|sand/.test(s)) return 3;
+  if (/asphalt|concrete/.test(s)) return 0;
+  const hw = road.highway;
+  if (hw === 'pedestrian') return 1; // Würzburg's old-town zones: mostly setts
+  if (hw === 'footway' || hw === 'steps') return 2;
+  if (hw === 'path' || hw === 'track') return 3;
+  return 0;
+}
 
 const ROAD_COLORS = {
   0: new THREE.Color(0x575b63),
@@ -26,7 +43,8 @@ const RAIL_COLOR = new THREE.Color(0x2e2f33);
 
 // Asphalt grain, dashed center lines on major roads, edge lines and a light
 // curb seam - driven by aRoad = (meters along road, -1..1 across, rank).
-function createRoadMaterial() {
+function createRoadMaterial(tex) {
+  const T = tex?.ground;
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.92,
@@ -34,20 +52,31 @@ function createRoadMaterial() {
     side: THREE.DoubleSide,
   });
   mat.onBeforeCompile = (shader) => {
+    if (T) {
+      shader.uniforms.uAsA = { value: T.asphalt.albedo };
+      shader.uniforms.uAsN = { value: T.asphalt.normal };
+      shader.uniforms.uSeA = { value: T.sett.albedo };
+      shader.uniforms.uSeN = { value: T.sett.normal };
+      shader.uniforms.uSlA = { value: T.slabs.albedo };
+      shader.uniforms.uSlN = { value: T.slabs.normal };
+    }
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         attribute vec3 aRoad;
         attribute vec3 aLane;
+        attribute vec2 aSurf;
         varying vec3 vRoad;
-        varying vec3 vLane;`
+        varying vec3 vLane;
+        varying vec2 vSurf;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vRoad = aRoad;
-        vLane = aLane;`
+        vLane = aLane;
+        vSurf = aSurf;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -55,6 +84,9 @@ function createRoadMaterial() {
         `#include <common>
         varying vec3 vRoad;
         varying vec3 vLane;
+        varying vec2 vSurf;
+        ${T ? 'uniform sampler2D uAsA; uniform sampler2D uAsN; uniform sampler2D uSeA; uniform sampler2D uSeN; uniform sampler2D uSlA; uniform sampler2D uSlN;' : ''}
+        ${COTANGENT_GLSL}
         float roadHash(vec2 p) {
           return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
         }`
@@ -62,11 +94,24 @@ function createRoadMaterial() {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        // Blender-baked surfaces: road-aligned uv in meters (u along, v across)
+        vec2 rdUv = vec2(vRoad.x, vRoad.y * vSurf.y);
+        float rdCode = vSurf.x;
+        vec4 rdNrm = vec4(0.5, 0.5, 0.5, 1.0);
+        vec2 rdTexUv = rdUv;
+        bool rdTex = ${T ? 'rdCode > -0.5 && rdCode < 2.5' : 'false'};
+        ${T ? `if (rdTex) {
+          vec3 c;
+          if (rdCode < 0.5) { rdTexUv = rdUv / 4.0; c = texture2D(uAsA, rdTexUv).rgb * 1.15; rdNrm = texture2D(uAsN, rdTexUv); }
+          else if (rdCode < 1.5) { rdTexUv = rdUv / 2.0; c = texture2D(uSeA, rdTexUv).rgb * vec3(1.06, 1.02, 0.96); rdNrm = texture2D(uSeN, rdTexUv); }
+          else { rdTexUv = rdUv / 1.8; c = texture2D(uSlA, rdTexUv).rgb * 0.92; rdNrm = texture2D(uSlN, rdTexUv); }
+          diffuseColor.rgb = c;
+        }` : ''}
         {
           float rank = vRoad.z;
           float u = vRoad.x;
           float v = vRoad.y;
-          if (rank < 6.5) {
+          if (rank < 6.5 && !rdTex) {
             // asphalt / cobble grain
             float grain = 0.92 + 0.16 * roadHash(floor(vec2(u * 1.6, v * 5.0)));
             diffuseColor.rgb *= grain;
@@ -81,6 +126,8 @@ function createRoadMaterial() {
               float cobble = 0.93 + 0.14 * roadHash(floor(vec2(u * 2.4, v * 8.0)) + 31.0);
               diffuseColor.rgb *= cobble;
             }
+          }
+          if (rank < 6.5) {
             // lane markings matching the simulated lanes (vLane = lanes fwd,
             // lanes bwd, lane width in v units): direction divider, dashed
             // lane separators (3 m line / 6 m gap), edge lines on primaries
@@ -109,13 +156,23 @@ function createRoadMaterial() {
               }
               diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.74, 0.69), mark * 0.85);
             }
-            // light curb seam
-            float curb = smoothstep(0.9, 0.985, abs(v));
-            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.45 + vec3(0.025), curb * 0.65);
+            // gutter along the curb: a darker band where dirt and water collect
+            float curb = smoothstep(0.88, 0.99, abs(v));
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * (rdTex ? 0.7 : 1.45) + vec3(rdTex ? 0.0 : 0.025), curb * 0.65);
           }
+        }`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (rdTex) {
+          mat3 rdTbn = cotangentFrame(normal, -vViewPosition, rdTexUv);
+          float rdNear = 1.0 - smoothstep(60.0, 260.0, length(vViewPosition));
+          normal = normalize(rdTbn * unpackNormalRG(rdNrm, rdNear * (rdCode > 0.5 && rdCode < 1.5 ? 1.0 : 0.8)));
         }`
       );
   };
+  mat.customProgramCacheKey = () => `roads-${T ? 'tex' : 'proc'}-v2`;
   // roads read as plowed: thinner, patchier snow than roofs and meadows
   return weatherize(mat, { snow: true, snowMul: 0.55, wet: true });
 }
@@ -142,8 +199,8 @@ export function pathHeights(pts, road) {
   return ys;
 }
 
-function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneInfo = NO_LANES) {
-  const { pos, col, idx, road, lane } = arrays;
+function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneInfo = NO_LANES, surfInfo = NO_SURF) {
+  const { pos, col, idx, road, lane, surf } = arrays;
   const n = pts.length;
   if (n < 2) return;
   const half = width / 2;
@@ -167,6 +224,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
     col.push(color.r, color.g, color.b, color.r, color.g, color.b);
     road.push(u, 1, rank, u, -1, rank);
     lane.push(...laneInfo, ...laneInfo);
+    surf.push(...surfInfo, ...surfInfo);
   }
   for (let i = 0; i < n - 1; i++) {
     const a = start + i * 2;
@@ -190,6 +248,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
         );
         road.push(0, 0, 7, 0, 0, 7);
         lane.push(0, 0, 0, 0, 0, 0);
+        surf.push(-1, 0, -1, 0);
       }
       for (let i = 0; i < n - 1; i++) {
         const a = s0 + i * 2;
@@ -213,6 +272,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
         col.push(BRIDGE_SIDE.r, BRIDGE_SIDE.g, BRIDGE_SIDE.b, BRIDGE_SIDE.r * 0.6, BRIDGE_SIDE.g * 0.6, BRIDGE_SIDE.b * 0.6);
         road.push(0, 0, 7, 0, 0, 7);
         lane.push(0, 0, 0, 0, 0, 0);
+        surf.push(-1, 0, -1, 0);
       }
       for (let i = 0; i < n - 1; i++) {
         const a = s0 + i * 2;
@@ -230,6 +290,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
         col.push(PARAPET.r * 0.8, PARAPET.g * 0.8, PARAPET.b * 0.8, PARAPET.r, PARAPET.g, PARAPET.b);
         road.push(0, 0, 7, 0, 0, 7);
         lane.push(0, 0, 0, 0, 0, 0);
+        surf.push(-1, 0, -1, 0);
       }
       for (let i = 0; i < n - 1; i++) {
         const a = s0 + i * 2;
@@ -241,7 +302,7 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
 
 // Stone piers from the deck down into the riverbed, every ~26 m
 function appendPiers(arrays, pts, ys, width) {
-  const { pos, col, idx, road, lane } = arrays;
+  const { pos, col, idx, road, lane, surf } = arrays;
   const lengths = [0];
   for (let i = 1; i < pts.length; i++) lengths.push(lengths[i - 1] + pts[i].distanceTo(pts[i - 1]));
   const total = lengths[lengths.length - 1];
@@ -277,6 +338,7 @@ function appendPiers(arrays, pts, ys, width) {
       col.push(PIER.r, PIER.g, PIER.b, PIER.r * 0.55, PIER.g * 0.55, PIER.b * 0.55);
       road.push(0, 0, 7, 0, 0, 7);
       lane.push(0, 0, 0, 0, 0, 0);
+      surf.push(-1, 0, -1, 0);
     }
     for (let k = 0; k < 4; k++) {
       const a = s0 + k * 2;
@@ -286,8 +348,8 @@ function appendPiers(arrays, pts, ys, width) {
   }
 }
 
-export function buildRoads(roads, rails) {
-  const arrays = { pos: [], col: [], idx: [], road: [], lane: [] };
+export function buildRoads(roads, rails, tex = null) {
+  const arrays = { pos: [], col: [], idx: [], road: [], lane: [], surf: [] };
   const trafficPaths = [];
   const tramPaths = [];
   const rect = getMapRect(ROAD_RECT_MARGIN);
@@ -305,7 +367,7 @@ export function buildRoads(roads, rails) {
         const lay = roadLayout(road.tags);
         laneInfo = [lay.lanesF, lay.lanesB, lay.laneWidth / (road.width / 2)];
       }
-      appendRibbon(arrays, pts, ys, road.width, color, road.bridge, road.rank, laneInfo);
+      appendRibbon(arrays, pts, ys, road.width, color, road.bridge, road.rank, laneInfo, [surfaceCode(road), road.width / 2]);
       if (road.bridge) {
         appendPiers(arrays, pts, ys, road.width);
         if (road.name && /mainbr/i.test(road.name)) {
@@ -334,10 +396,11 @@ export function buildRoads(roads, rails) {
   geo.setAttribute('color', new THREE.Float32BufferAttribute(arrays.col, 3));
   geo.setAttribute('aRoad', new THREE.Float32BufferAttribute(arrays.road, 3));
   geo.setAttribute('aLane', new THREE.Float32BufferAttribute(arrays.lane, 3));
+  geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(arrays.surf, 2));
   geo.setIndex(arrays.idx);
   geo.computeVertexNormals();
 
-  const mat = createRoadMaterial();
+  const mat = createRoadMaterial(tex);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'roads';

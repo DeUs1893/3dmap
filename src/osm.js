@@ -40,12 +40,13 @@ export function buildQuery() {
   node["tourism"~"^(attraction|museum|hotel|viewpoint|gallery|artwork)$"](${b});
   relation["type"="restriction"](${b});
   relation["route"="tram"](${b});
+  relation["route"="bus"](${b});
 );
 out geom;`;
 }
 
 // Tags the app actually reads — everything else is dropped when baking.
-const KEEP_TAG = /^(name|ref|colour|building|building:part|building:levels|building:min_level|building:height|building:colour|height|min_height|roof:shape|roof:height|roof:colour|highway|railway|public_transport|tram|bus|oneway|oneway:.*|lanes|lanes:forward|lanes:backward|lanes:both_ways|turn:lanes|turn:lanes:forward|turn:lanes:backward|maxspeed|maxspeed:forward|maxspeed:backward|junction|bridge|tunnel|layer|access|motor_vehicle|motorcar|vehicle|foot|psv|service|area|sidewalk|sidewalk:both|sidewalk:left|sidewalk:right|footway|crossing|crossing:signals|traffic_signals|traffic_signals:direction|direction|natural|water|waterway|width|leisure|landuse|place|amenity|shop|tourism|cuisine|opening_hours|leaf_type|genus|type|route|restriction|restriction:.*|except|from|to|network|operator)$/;
+const KEEP_TAG = /^(name|ref|colour|building|building:part|building:levels|building:min_level|building:height|building:colour|height|min_height|roof:shape|roof:height|roof:colour|highway|railway|public_transport|tram|bus|oneway|oneway:.*|lanes|lanes:forward|lanes:backward|lanes:both_ways|turn:lanes|turn:lanes:forward|turn:lanes:backward|maxspeed|maxspeed:forward|maxspeed:backward|junction|bridge|tunnel|layer|access|motor_vehicle|motorcar|vehicle|foot|psv|service|area|sidewalk|sidewalk:both|sidewalk:left|sidewalk:right|footway|crossing|crossing:signals|traffic_signals|traffic_signals:direction|direction|natural|water|waterway|width|leisure|landuse|place|amenity|shop|tourism|cuisine|opening_hours|leaf_type|genus|type|route|restriction|restriction:.*|except|from|to|network|operator|surface|smoothness|cycleway|cycleway:.*|bicycle|segregated|parking:lane:.*|parking:both|parking:left|parking:right|kerb|tactile_paving|crossing_ref|lit)$/;
 
 /**
  * Shrinks a raw Overpass response to what the app consumes: whitelisted
@@ -70,7 +71,7 @@ export function trimOSM(json) {
       if (el.tags?.highway || el.tags?.railway) out.nodes = el.nodes;
       elements.push(out);
     } else if (el.type === 'relation') {
-      const isNet = el.tags?.type === 'restriction' || el.tags?.route === 'tram';
+      const isNet = el.tags?.type === 'restriction' || el.tags?.route === 'tram' || el.tags?.route === 'bus';
       elements.push({
         type: 'relation',
         id: el.id,
