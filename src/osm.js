@@ -285,6 +285,7 @@ export function parseOSM(json) {
   // simulation layer
   const points = []; // tagged nodes: signals, crossings, stops, lamps, trees, POIs
   const tramRoutes = [];
+  const busRoutes = [];
   const restrictions = [];
 
   const pushBuilding = (list, el, outer, holes, typeTag) => {
@@ -318,6 +319,18 @@ export function parseOSM(json) {
         from: tags.from ?? null,
         to: tags.to ?? null,
         colour: tags.colour ?? null,
+        members: el.members ?? [],
+      });
+      continue;
+    }
+    if (el.type === 'relation' && tags.route === 'bus') {
+      busRoutes.push({
+        id: el.id,
+        ref: tags.ref ?? null,
+        name: tags.name ?? null,
+        to: tags.to ?? null,
+        operator: tags.operator ?? tags.network ?? null,
+        service: tags.service ?? null,
         members: el.members ?? [],
       });
       continue;
@@ -490,5 +503,5 @@ export function parseOSM(json) {
     }
   }
 
-  return { buildings, parts, roads, rails, waterPolys, riverLines, greens, points, tramRoutes, restrictions };
+  return { buildings, parts, roads, rails, waterPolys, riverLines, greens, points, tramRoutes, busRoutes, restrictions };
 }

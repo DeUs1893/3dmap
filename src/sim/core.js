@@ -12,13 +12,16 @@ import { samplePose, rng } from './geom.js';
 import { buildRouting } from './routing.js';
 import { TramSystem } from './trams.js';
 import { PedSystem } from './peds.js';
+import { BusSystem } from './buses.js';
 
 // vehicle classes: length, width, accel, comfortable decel, share
 export const VEHICLE_TYPES = [
   { name: 'Pkw', len: 4.5, width: 1.8, a: 1.9, b: 2.6, share: 0.84 },
   { name: 'Transporter', len: 5.4, width: 2.0, a: 1.4, b: 2.4, share: 0.12 },
   { name: 'Lkw', len: 9.0, width: 2.45, a: 0.9, b: 2.0, share: 0.04 },
+  { name: 'Bus', len: 12.0, width: 2.55, a: 1.0, b: 2.2, share: 0 }, // scheduled only (buses.js)
 ];
+export const BUS_TYPE = 3;
 
 // weekday traffic volume by hour (share of peak)
 const PROFILE = [0.1, 0.06, 0.04, 0.04, 0.07, 0.18, 0.45, 0.88, 1.0, 0.78, 0.66, 0.68, 0.74, 0.72, 0.73, 0.82, 0.95, 1.0, 0.86, 0.62, 0.46, 0.35, 0.26, 0.17];
@@ -80,6 +83,8 @@ export class Simulation {
 
     this.updateSignals(0);
     if (opts.warm !== false) this.warmStart();
+    this.buses = opts.busNet ? new BusSystem(opts.busNet, this) : null;
+    this.buses?.reset(opts.warm !== false);
   }
 
   // -------------------------------------------------------------------------
@@ -158,7 +163,7 @@ export class Simulation {
     return this.weighted(list, (i) => (this.dests[i].gate === excludeGate ? 0 : this.dests[i].weight));
   }
 
-  makeVehicle(type, dl, lane, s, v, dest) {
+  makeVehicle(type, dl, lane, s, v, dest, bus = null) {
     const T = VEHICLE_TYPES[type];
     const veh = {
       id: this.nextId++,
@@ -194,13 +199,66 @@ export class Simulation {
       color: this.rand(),
       born: this.t,
       dist: 0,
+      bus, // { svc, i (index in the line's dirlinks), stop, dwell } for scheduled buses
     };
     this.planMovement(veh);
     return veh;
   }
 
+  /** does dirlink `out` still lead to the vehicle's goal? */
+  reaches(veh, out) {
+    if (veh.bus) return this.buses.services[veh.bus.svc].dls.indexOf(out, veh.bus.i) >= 0;
+    return veh.dest >= 0 && this.routes[veh.variant][veh.dest][out] !== -1;
+  }
+
+  /** bus: movement from dirlink dl (at line index ≥ bus.i) onto the next one of its line */
+  busMovement(veh, dl) {
+    const sv = this.buses.services[veh.bus.svc];
+    const j = sv.dls.indexOf(dl, veh.bus.i);
+    if (j < 0 || j === sv.dls.length - 1) return { j, mv: -1 };
+    const next = sv.dls[j + 1];
+    const mv = this.net.dirlinks[dl].movements.find((mi) => this.net.movements[mi].out === next);
+    return { j, mv: mv ?? -1 };
+  }
+
+  /** a bus pushed off its line drives on as an ordinary vehicle */
+  leaveLine(veh) {
+    veh.bus = null;
+    veh.dest = -1;
+  }
+
+  planBus(veh) {
+    const d = this.net.dirlinks[veh.dl];
+    const sv = this.buses.services[veh.bus.svc];
+    const { j, mv } = this.busMovement(veh, veh.dl);
+    if (j < 0) {
+      this.leaveLine(veh);
+      this.planMovement(veh);
+      return;
+    }
+    veh.bus.i = j;
+    if (j === sv.dls.length - 1) {
+      // end of the line: off the map, or into the terminus (last stop / end of street)
+      veh.mv = -1;
+      if (!sv.endsAtEdge) {
+        const last = sv.stops[sv.stops.length - 1];
+        const at = last && last.k === j ? last.s : d.sEnd - 3;
+        veh.park = Math.max(veh.s + 2, at);
+      }
+      return;
+    }
+    if (mv < 0) {
+      this.leaveLine(veh);
+      this.planMovement(veh);
+      return;
+    }
+    veh.mv = mv;
+    if (this.tooShortToChange(d, veh.s, mv, veh.lane)) veh.mv = this.laneMovement(veh, veh.dl, veh.lane, mv);
+  }
+
   /** decide which movement to take at the end of the current dirlink */
   planMovement(veh) {
+    if (veh.bus) return this.planBus(veh);
     const d = this.net.dirlinks[veh.dl];
     if (veh.dest < 0) {
       // lost its way: head for any reachable exit
@@ -245,11 +303,17 @@ export class Simulation {
 
   /** route lookup for a dirlink without side effects (−1 = arrive / unknown) */
   peekMovement(veh, dl, lane) {
-    if (veh.dest < 0) return -1;
-    const k = this.routes[veh.variant][veh.dest][dl];
-    if (k < 0) return -1;
+    let mv;
     const d = this.net.dirlinks[dl];
-    const mv = d.movements[k];
+    if (veh.bus) {
+      mv = this.busMovement(veh, dl).mv;
+      if (mv < 0) return -1;
+    } else {
+      if (veh.dest < 0) return -1;
+      const k = this.routes[veh.variant][veh.dest][dl];
+      if (k < 0) return -1;
+      mv = d.movements[k];
+    }
     // arriving on a short link in the wrong lane → planMovement will take
     // what this lane offers; mirror that so the early decision stays valid
     if (this.tooShortToChange(d, d.sStart, mv, lane)) return this.laneMovement(veh, dl, lane, mv);
@@ -271,7 +335,7 @@ export class Simulation {
     for (const mi of d.movements) {
       if (!this.net.movements[mi].inLanes.includes(lane)) continue;
       if (any < 0) any = mi;
-      if (veh.dest >= 0 && this.routes[veh.variant][veh.dest][this.net.movements[mi].out] !== -1) return mi;
+      if (this.reaches(veh, this.net.movements[mi].out)) return mi;
     }
     return any >= 0 ? any : fallback;
   }
@@ -379,12 +443,14 @@ export class Simulation {
       for (const v of this.vehicles) this.detach(v);
       this.vehicles = [];
       this.warmStart();
-    }
+      this.buses?.reset(true);
+    } else this.buses?.reset(false);
     this.trams?.setClock(minutes);
     this.peds?.setClock(minutes);
   }
 
   detach(veh) {
+    if (veh.inBay) return; // pulled over: in no lane
     if (veh.conn >= 0) this.removeFrom(this.connVeh[veh.conn], veh);
     else this.removeFrom(this.laneVeh[veh.dl][veh.lane], veh);
   }
@@ -542,6 +608,7 @@ export class Simulation {
       acc = Math.min(acc, this.idm(veh, v0, l.s - l.len - veh.s, veh.v - l.v));
     }
     veh.ind = 0;
+    let busHold = false; // a stop ahead on this link: no junction decision yet
 
     // ---- obstacles on our own lane ----
     if (!onConn) {
@@ -563,6 +630,14 @@ export class Simulation {
       if (veh.park >= 0) {
         acc = Math.min(acc, this.idmStop(veh, v0, veh.park - veh.s));
         veh.ind = 1;
+      }
+      if (veh.bus) {
+        const dist = this.buses.stopAhead(veh);
+        if (dist > -4 && dist < LOOKAHEAD) {
+          busHold = true;
+          acc = Math.min(acc, this.idmStop(veh, v0, Math.max(0.05, dist)));
+          if (dist < 35) veh.ind = 1;
+        }
       }
     }
 
@@ -594,7 +669,8 @@ export class Simulation {
       ahead = 0;
       dl = veh.dl;
       lane = veh.lane;
-      mv = veh.park >= 0 ? -1 : veh.mv;
+      // parking or serving a stop: the junction comes later (no claims on it now)
+      mv = veh.park >= 0 || busHold ? -1 : veh.mv;
       fromS = veh.s;
     }
     let stopDecided = false;
@@ -706,14 +782,15 @@ export class Simulation {
   laneChanges(dt) {
     const net = this.net;
     for (const veh of this.vehicles) {
-      if (veh.conn >= 0 || veh.fadeDir < 0) continue;
+      if (veh.conn >= 0 || veh.fadeDir < 0 || veh.inBay) continue;
       veh.lcCool -= dt;
       const d = net.dirlinks[veh.dl];
       if (d.lanes < 2 || veh.lcCool > 0) continue;
       const distToLine = d.sEnd - veh.s;
       let target = -1;
       let mandatory = false;
-      if (veh.park >= 0 && veh.lane > 0) {
+      if ((veh.park >= 0 || (veh.bus && this.buses.stopAhead(veh) < 160)) && veh.lane > 0) {
+        // parking / serving a stop: over to the curb lane
         target = veh.lane - 1;
         mandatory = true;
       } else if (veh.mv >= 0) {
@@ -786,13 +863,10 @@ export class Simulation {
     if (!opts.length) return;
     // prefer one that still reaches the destination
     let pick = opts[0];
-    if (veh.dest >= 0) {
-      for (const mi of opts) {
-        const out = this.net.movements[mi].out;
-        if (this.routes[veh.variant][veh.dest][out] !== -1) {
-          pick = mi;
-          break;
-        }
+    for (const mi of opts) {
+      if (this.reaches(veh, this.net.movements[mi].out)) {
+        pick = mi;
+        break;
       }
     }
     veh.mv = pick;
@@ -804,6 +878,7 @@ export class Simulation {
   // -------------------------------------------------------------------------
   integrate(veh, dt) {
     const net = this.net;
+    if (veh.bus && veh.conn < 0) this.buses.dwell(veh, dt);
     const v0 = veh.v;
     let v1 = v0 + veh.acc * dt;
     let ds;
@@ -886,10 +961,14 @@ export class Simulation {
     if (this.peds) this.peds.step(dt);
 
     const vs = this.vehicles;
-    for (let i = 0; i < vs.length; i++) this.computeAccel(vs[i]);
-    for (let i = 0; i < vs.length; i++) this.integrate(vs[i], dt);
+    for (let i = 0; i < vs.length; i++) if (!vs[i].inBay) this.computeAccel(vs[i]);
+    for (let i = 0; i < vs.length; i++) {
+      if (vs[i].inBay) this.buses.bay(vs[i], dt);
+      else this.integrate(vs[i], dt);
+    }
     this.laneChanges(dt);
     if (this.trams) this.trams.step(dt);
+    if (this.buses) this.buses.step();
 
     // removals: parked (faded out), left the map, hopelessly stuck
     let w = 0;
@@ -920,6 +999,7 @@ export class Simulation {
     const target = Math.round(this.peakVehicles * demandAt(this.minutes));
     this.spawnBudget = Math.min(6, (this.spawnBudget ?? 0) + dt * Math.max(0.4, target / 160));
     let guard = 0;
+    // scheduled buses count toward the volume: each one replaces car trips
     while (this.vehicles.length < target && this.spawnBudget >= 1 && guard++ < 8) {
       const ok = this.rand() < 0.55 ? this.spawnFromGate() : this.spawnFromZone();
       if (ok) this.spawnBudget -= 1;
@@ -1020,8 +1100,7 @@ export class Simulation {
       dl = m.out;
       lane = c.outLane;
       s = net.dirlinks[dl].sStart;
-      const k = veh.dest >= 0 ? this.routes[veh.variant][veh.dest][dl] : -1;
-      mv = k >= 0 ? net.dirlinks[dl].movements[k] : -1;
+      mv = this.peekMovement(veh, dl, lane);
     }
     for (let guard = 0; guard < 200 && total < maxLen; guard++) {
       const d = net.dirlinks[dl];
@@ -1038,6 +1117,15 @@ export class Simulation {
       dl = m.out;
       lane = c.outLane;
       s = net.dirlinks[dl].sStart;
+      if (veh.bus) {
+        mv = this.peekMovement(veh, dl, lane);
+        if (mv < 0) {
+          const dd = net.dirlinks[dl];
+          push(dd.pl, s, dd.sEnd, dd.offs[Math.min(lane, dd.lanes - 1)]);
+          break;
+        }
+        continue;
+      }
       const k = veh.dest >= 0 ? this.routes[veh.variant][veh.dest][dl] : -1;
       if (k === -2) {
         const dd = net.dirlinks[dl];
@@ -1062,7 +1150,9 @@ export class Simulation {
     const d = net.dirlinks[veh.conn >= 0 ? net.movements[net.connectors[veh.conn].mv].out : veh.dl];
     const dest = veh.dest >= 0 ? this.dests[veh.dest] : null;
     let status = 'fährt';
-    if (veh.park >= 0) status = 'sucht Parkplatz';
+    const bus = veh.bus ? this.buses.info(veh) : null;
+    if (bus?.dwelling) status = `hält${bus.nextStop ? ' · ' + bus.nextStop : ' an der Haltestelle'}`;
+    else if (veh.park >= 0) status = veh.type === BUS_TYPE ? 'erreicht die Endhaltestelle' : 'sucht Parkplatz';
     else if (veh.v < 0.3) {
       if (d.ctrl >= 0 && this.lightFor(d.ctrl, d.phase) === 2 && veh.conn < 0 && d.sEnd - veh.s < 30) status = 'wartet an roter Ampel';
       else if (veh.go === -1) status = 'wartet auf Vorfahrt';
@@ -1075,7 +1165,10 @@ export class Simulation {
       speed: veh.v * 3.6,
       limit: d.speed * 3.6,
       street: d.name,
-      dest: dest ? (dest.kind === 'gate' ? `Stadtausfahrt${dest.name ? ' · ' + dest.name : ''}` : dest.name ?? 'Innenstadt') : 'ohne Ziel',
+      dest: bus
+        ? `Linie ${bus.line}${bus.to ? ' → ' + bus.to : ''}`
+        : dest ? (dest.kind === 'gate' ? `Stadtausfahrt${dest.name ? ' · ' + dest.name : ''}` : dest.name ?? 'Innenstadt') : 'ohne Ziel',
+      nextStop: bus && !bus.dwelling ? bus.nextStop : null,
       status,
       wait: veh.wait,
       dist: veh.dist,

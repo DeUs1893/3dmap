@@ -23,6 +23,7 @@ import { placeLamps, buildLampMeshes, bakeLightMap, receiveLampLight, lampUnifor
 import { buildRoadNetwork } from './sim/network.js';
 import { buildTramNetwork } from './sim/tramnet.js';
 import { buildPedNetwork } from './sim/pednet.js';
+import { buildBusNetwork } from './sim/busnet.js';
 import { SimClient } from './sim/client.js';
 import { VehicleView, VehicleGlow, SignalView, RouteLine, TramView, PedView, lightUniforms } from './sim/render.js';
 import { prepareWater, waterUniforms } from './water.js';
@@ -273,9 +274,14 @@ async function boot() {
   console.info(`[sim] ${tramNet.services.length} Straßenbahn-Linienwege, ${tramNet.stops.length} Haltestellen`);
   const pedNet = buildPedNetwork(data, groundY, roadNet, tramNet);
   console.info(`[sim] Fußwegenetz: ${pedNet.edges.length} Wege, ${pedNet.dests.length} Ziele`);
+  const busNet = buildBusNetwork(data, roadNet);
+  console.info(
+    `[sim] ${busNet.services.length} Bus-Linienwege (${new Set(busNet.services.map((s) => s.line)).size} Linien), ` +
+      `${busNet.services.reduce((n, s) => n + s.stops.length, 0)} Halte`
+  );
   const peakVehicles = isMobile ? 280 : 900;
   const peakPeds = isMobile ? 600 : 2600;
-  const sim = new SimClient(roadNet, { minutes: duskMinutes, peakVehicles, peakPeds, seed: 20261004, tramNet, pedNet });
+  const sim = new SimClient(roadNet, { minutes: duskMinutes, peakVehicles, peakPeds, seed: 20261004, tramNet, pedNet, busNet });
   const tramView = new TramView(scene, tramNet.services, 80, assets);
   const pedView = new PedView(scene, Math.round(peakPeds * 1.4));
   const vehicles = new VehicleView(scene, Math.round(peakVehicles * 1.6), assets);
@@ -691,6 +697,7 @@ async function boot() {
     $('st-speed').textContent = f.stats.avgSpeed.toFixed(0);
     $('st-wait').textContent = fmtInt(f.stats.waiting);
     $('st-trams').textContent = f.stats.trams !== undefined ? fmtInt(f.stats.trams) : '–';
+    $('st-buses').textContent = fmtInt(f.stats.buses ?? 0);
     $('st-peds').textContent = f.stats.peds !== undefined ? fmtInt(f.stats.peds) : '–';
     const h = Math.floor(f.minutes / 60);
     const m = Math.floor(f.minutes % 60);
@@ -728,13 +735,14 @@ async function boot() {
       $('ins-follow').classList.remove('on');
       return;
     }
-    $('ins-kind').textContent = info.kind === 'car' ? 'Fahrzeug' : info.kind === 'tram' ? 'Straßenbahn' : 'Passant';
+    $('ins-kind').textContent = info.kind === 'car' ? (info.type === 'Bus' ? 'Linienbus' : 'Fahrzeug') : info.kind === 'tram' ? 'Straßenbahn' : 'Passant';
     $('ins-title').textContent = info.title ?? info.type;
     $('ins-status').textContent = info.status;
     const rows = info.rows ?? [
       ['Tempo', `${Math.round(info.speed)} km/h (erlaubt ${Math.round(info.limit)})`],
       ['Straße', info.street ?? '—'],
-      ['Ziel', info.dest],
+      [info.type === 'Bus' ? 'Linie' : 'Ziel', info.dest],
+      ...(info.nextStop ? [['Nächster Halt', info.nextStop]] : []),
       ['Unterwegs', fmtDur(info.age)],
       ['Strecke', `${(info.dist / 1000).toFixed(2)} km`],
     ];
@@ -797,7 +805,7 @@ async function boot() {
   }
 
   // test hooks for the simulation
-  window.__sim = { client: sim, vehicles, trams: tramView, peds: pedView, tramNet, pedNet, net: roadNet, inspect: (id, kind = 'car') => { inspected = { kind, id }; inspectCard.classList.remove('hidden'); refreshInspect(); }, follow: (on) => { following = on; followPos = null; } };
+  window.__sim = { client: sim, vehicles, trams: tramView, peds: pedView, tramNet, pedNet, busNet, net: roadNet, inspect: (id, kind = 'car') => { inspected = { kind, id }; inspectCard.classList.remove('hidden'); refreshInspect(); }, follow: (on) => { following = on; followPos = null; } };
 
   // ---------- loop ----------
   renderer.domElement.addEventListener('webglcontextlost', (e) => {

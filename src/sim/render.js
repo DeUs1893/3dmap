@@ -118,6 +118,22 @@ function truckGeometry() {
   return mergeGeometries(parts);
 }
 
+function busGeometry() {
+  const L = 12.0;
+  const W = 2.55;
+  const parts = [
+    part(box(W, 2.6, L, 0, 1.62, 0, 0.12), 0xffffff, 1), // body (livery)
+    part(box(W + 0.02, 1.4, L - 1.6, 0, 1.85, -0.3, 0.02), GLASS), // window band
+    part(box(W - 0.1, 1.5, 0.1, 0, 1.75, L / 2 - 0.02, 0.02), GLASS), // windshield
+    ...wheels(W, L, 0.48, 6.1),
+    ...lights(W, L, 0.62, 1.0, 0.35),
+  ];
+  return mergeGeometries(parts);
+}
+
+// bus liveries: city lines (WVV) white / regional lines red
+const BUS_PAINT = [new THREE.Color(0xeef0ee), new THREE.Color(0xa3221e)];
+
 // realistic body colors: mostly greys/black/white/silver, some color
 const PAINT = [
   [0xd8dadc, 16], [0x2b2d30, 18], [0x9ea2a6, 16], [0x5d6166, 12], [0xf1f1ee, 10],
@@ -187,20 +203,27 @@ function vehicleMaterial() {
             totalEmissiveRadiance += vec3(1.0, 0.55, 0.05) * indL * uBlink * 3.5;
           } else if (vLight > 3.5 && vLight < 4.5) {
             totalEmissiveRadiance += vec3(1.0, 0.55, 0.05) * indR * uBlink * 3.5;
+          } else if (vLight > 8.5 && vLight < 9.5) {
+            // destination display (amber LED)
+            totalEmissiveRadiance += vec3(1.0, 0.55, 0.08) * (0.35 + uNight * 1.6);
+          } else if (vLight > 9.5 && vLight < 10.5) {
+            // lit passenger compartment after dark
+            totalEmissiveRadiance += vec3(0.85, 0.9, 1.0) * uNight * 0.55;
           }
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'sim-vehicles-v1';
+  mat.customProgramCacheKey = () => 'sim-vehicles-v2';
   return weatherize(mat, { wet: true, snow: true, snowMul: 0.6 });
 }
 
-const TYPE_GEOMS = [carGeometry, vanGeometry, truckGeometry];
+const TYPE_GEOMS = [carGeometry, vanGeometry, truckGeometry, busGeometry];
 // Blender models (if loaded): sim type 0 (Pkw) picks a body style by seed
-const MODEL_NAMES = ['car_hatch', 'car_sedan', 'car_suv', 'van', 'truck'];
+const MODEL_NAMES = ['car_hatch', 'car_sedan', 'car_suv', 'van', 'truck', 'bus'];
 function modelFor(type, seed) {
   if (type === 1) return 3;
   if (type === 2) return 4;
+  if (type === 3) return 5;
   const r = (seed * 7.31) % 1;
   return r < 0.42 ? 0 : r < 0.76 ? 1 : 2;
 }
@@ -256,7 +279,7 @@ export class VehicleView {
     for (let i = 0; i < count; i++) {
       const o = i * 8;
       const typeSeed = cars[o + 5];
-      const type = Math.min(2, Math.floor(typeSeed));
+      const type = Math.min(3, Math.floor(typeSeed));
       let model = this.models ? modelFor(type, typeSeed - type) : type;
       if (farOffset && cam) {
         const dx = cars[o] - cam.x;
@@ -277,7 +300,8 @@ export class VehicleView {
       tmpM.compose(tmpP, tmpQ, tmpS);
       mesh.setMatrixAt(k, tmpM);
       const seed = typeSeed - type;
-      tmpC.copy(PAINT[Math.floor(seed * PAINT.length) % PAINT.length]);
+      if (type === 3) tmpC.copy(BUS_PAINT[seed < 0.5 ? 0 : 1]);
+      else tmpC.copy(PAINT[Math.floor(seed * PAINT.length) % PAINT.length]);
       if (type === 2) tmpC.lerp(new THREE.Color(0xffffff), 0.3);
       mesh.setColorAt(k, tmpC);
       const st = mesh.geometry.attributes.iState;

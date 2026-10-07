@@ -25,6 +25,7 @@ function frame() {
       waiting: sim.stats.waiting,
       arrived: sim.stats.arrived,
       stuck: sim.stats.stuck,
+      buses: sim.buses?.count ?? 0,
     },
   };
   const transfer = [cars.buffer, ids.buffer, signals.buffer];

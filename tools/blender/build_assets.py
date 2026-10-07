@@ -171,10 +171,9 @@ def car_face_mat(span, k):
 TRAM_Z = dict(skirt=0.62, s0=1.05, s1=1.22, w0=1.36, w1=2.6, re=2.95)
 
 
-def tram_ring(sec):
+def tram_ring(sec, Z=TRAM_Z):
     """tram cross-section: k 1/16 skirt, 3/14 line stripe, 5/12 window band, 8/9 roof"""
     z0, zr, w, wr, wb = sec['z0'], sec['zr'], sec['w'], sec['wr'], sec.get('wb', sec['w'] * 0.96)
-    Z = TRAM_Z
     side = [
         (wb, z0),
         (w, Z['skirt']),
@@ -317,7 +316,7 @@ def surface_point(ob, origin, direction):
 
 def light_on(body, name, mat, y, z, front, size, inset=0.01):
     """small lamp lens placed onto the body surface at (y, z), front or rear"""
-    sx = 4.0 if front else -4.0
+    sx = 30.0 if front else -30.0
     loc, nor = surface_point(body, (sx, y, z), (-sx, 0, 0))
     o = box(name, (0.05, size[0], size[1]), loc + nor * (0.02 - inset), mat, bevel=0.012, segs=1)
     return o
@@ -559,6 +558,94 @@ def tram_section(name, cab):
 
 
 # ---------------------------------------------------------------------------
+# city bus (12 m low-floor solo bus; body color = livery via instance paint)
+# ---------------------------------------------------------------------------
+BUS_L = 12.0
+BUS_Z = dict(skirt=0.42, s0=0.86, s1=0.96, w0=1.06, w1=2.62, re=2.88)
+
+
+def bus_face_mat(span, k):
+    if span in ('nose', 'tail'):
+        return 'Paint'  # closing faces; windshield and rear window are separate panes
+    if k in (0, 1, 16, 17):
+        return 'Trim'
+    if k in (8, 9):
+        return 'Roof'
+    win = k in (5, 12)
+    lower = k in (2, 3, 4, 13, 14, 15)
+    if span == 'window':
+        return 'GlassLit' if win else 'Paint'
+    if span == 'door':
+        return 'Glass' if win else ('Door' if lower else 'Paint')
+    return 'Paint'
+
+
+def bus(name, subdiv=1):
+    hl = BUS_L / 2
+    w = 1.275
+    prof = dict(z0=0.32, zb=1.0, zr=3.0, w=w, wr=w * 0.9, wb=w * 0.95)
+
+    def B(x, span, **over):
+        d = dict(prof)
+        d.update(over)
+        d['x'] = x
+        d['span'] = span
+        return d
+
+    front_axle, rear_axle = hl - 2.7, -hl + 3.4
+    doors = [(hl - 1.5, 0.6), (0.3, 0.65)]  # center, half width
+    secs = [B(-hl, 'body', z0=0.36, zr=2.94, w=w * 0.97, wr=w * 0.86, cap='tail'), B(-hl + 0.3, 'pillar')]
+    x = -hl + 0.42
+    end = hl - 0.4
+    while x < end - 0.3:
+        d = next(((c, h) for c, h in doors if x < c + h and x + 1.3 > c - h), None)
+        if d is not None:
+            c, h = d
+            if x < c - h - 0.1:
+                secs.append(B(x, 'window'))
+                secs.append(B(c - h - 0.1, 'pillar'))
+            secs.append(B(c - h, 'door'))
+            secs.append(B(c + h, 'pillar'))
+            x = c + h + 0.1
+            continue
+        nxt = min(x + 1.3, end - 0.1)
+        secs.append(B(x, 'window'))
+        secs.append(B(nxt, 'pillar'))
+        x = nxt + 0.1
+    secs += [
+        B(end, 'body'),
+        B(hl - 0.12, 'body', z0=0.34, zr=2.97, wr=w * 0.88),
+        B(hl, 'nose', z0=0.38, zr=2.92, w=w * 0.97, wr=w * 0.84, wb=w * 0.92),
+    ]
+    clean = []
+    for s_ in sorted(secs, key=lambda s: s['x']):
+        if not clean or s_['x'] - clean[-1]['x'] > 0.04:
+            clean.append(s_)
+    body = loft(name + '_body', clean, ring_fn=lambda s: tram_ring(s, BUS_Z), face_mat=bus_face_mat,
+                subdiv=subdiv, cap_mats=('Paint', 'Paint'), close=0.3)
+    parts = [body]
+    parts.append(box(name + '_ac', (2.8, 1.75, 0.26), (-0.9, 0, 3.1), 'Roof', bevel=0.06))
+    parts.append(box(name + '_eng', (0.9, 1.9, 0.2), (-hl + 0.7, 0, 3.06), 'Roof', bevel=0.04))
+    r = 0.48
+    parts += wheel_set([front_axle, rear_axle], w - 0.2, r, 0.3, name)
+    for wx in (front_axle, rear_axle):
+        parts += arch(name, wx, w, r)
+    for s in (-1, 1):
+        parts.append(light_on(body, f'{name}_hl{s}', 'Head', s * 0.98, 0.62, True, (0.34, 0.14)))
+        parts.append(light_on(body, f'{name}_if{s}', 'IndL' if s > 0 else 'IndR', s * 1.12, 0.62, True, (0.1, 0.12)))
+        parts.append(light_on(body, f'{name}_tl{s}', 'Tail', s * 1.04, 1.0, False, (0.16, 0.44)))
+        parts.append(light_on(body, f'{name}_ir{s}', 'IndL' if s > 0 else 'IndR', s * 1.04, 1.32, False, (0.14, 0.12)))
+        parts.append(box(f'{name}_m{s}', (0.12, 0.08, 0.42), (hl - 0.1, s * (w + 0.3), 2.25), 'Trim', bevel=0.02))
+        parts.append(box(f'{name}_ma{s}', (0.06, 0.3, 0.05), (hl - 0.1, s * (w + 0.15), 2.5), 'Trim'))
+    parts.append(light_on(body, f'{name}_ws', 'Glass', 0, 1.78, True, (2.32, 1.5), inset=-0.005))
+    parts.append(light_on(body, f'{name}_rw', 'Glass', 0, 2.15, False, (1.9, 0.75), inset=-0.005))
+    parts.append(light_on(body, f'{name}_disp', 'Display', 0, 2.74, True, (1.8, 0.24), inset=-0.02))
+    parts.append(light_on(body, f'{name}_rdisp', 'Display', 0, 2.72, False, (0.7, 0.2)))
+    parts.append(light_on(body, f'{name}_pf', 'Plate', 0, 0.48, True, (0.52, 0.11), inset=-0.01))
+    return join(parts, name)
+
+
+# ---------------------------------------------------------------------------
 # street furniture
 # ---------------------------------------------------------------------------
 def lamp_classic(name):
@@ -641,6 +728,7 @@ ASSETS = [
     ('car_suv', lambda: car('car_suv', 4.55, 1.88, 1.7, 'suv'), True),
     ('van', lambda: van('van'), True),
     ('truck', lambda: truck('truck'), True),
+    ('bus', lambda: bus('bus'), True),
     ('tram_cab', lambda: tram_section('tram_cab', True), True),
     ('tram_mid', lambda: tram_section('tram_mid', False), True),
     ('lamp_classic', lambda: lamp_classic('lamp_classic'), False),
@@ -666,6 +754,7 @@ ASSETS += [
     ('car_suv_lod1', lod(lambda: car('car_suv_lod1', 4.55, 1.88, 1.7, 'suv', subdiv=1)), True),
     ('van_lod1', lod(lambda: van('van_lod1', subdiv=1)), True),
     ('truck_lod1', lod(lambda: truck('truck_lod1', subdiv=1)), True),
+    ('bus_lod1', lod(lambda: bus('bus_lod1', subdiv=0)), True),
 ]
 
 finals = []

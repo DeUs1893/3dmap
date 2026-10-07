@@ -978,7 +978,7 @@ body.touring #tour-hint {
 
 .sim-stats {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 4px;
   margin-top: 10px;
 }
@@ -991,7 +991,7 @@ body.touring #tour-hint {
 }
 
 .sim-stats b {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink);

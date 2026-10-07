@@ -881,6 +881,7 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
     links: links.map((L) => ({
       a: L.a,
       b: L.b,
+      way: L.way, // OSM way id (bus lines are laid onto it)
       dl: L.dl,
       name: L.name,
       rank: L.rank,

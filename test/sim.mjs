@@ -23,6 +23,7 @@ const { parseOSM } = await import('../src/osm.js');
 const { buildRoadNetwork } = await import('../src/sim/network.js');
 const { buildTramNetwork } = await import('../src/sim/tramnet.js').catch(() => ({}));
 const { buildPedNetwork } = await import('../src/sim/pednet.js').catch(() => ({}));
+const { buildBusNetwork } = await import('../src/sim/busnet.js').catch(() => ({}));
 const { Simulation } = await import('../src/sim/core.js');
 
 const SIM_MIN = Number(process.argv[2] ?? 20);
@@ -47,9 +48,15 @@ const tramNet = buildTramNetwork ? buildTramNetwork(data, groundY, net) : null;
 if (tramNet) console.log(`trams: ${tramNet.services.length} services, ${tramNet.stops.length} stops`);
 const pedNet = buildPedNetwork ? buildPedNetwork(data, groundY, net, tramNet) : null;
 if (pedNet) console.log(`peds: ${pedNet.nodes.length} nodes, ${pedNet.edges.length} edges, ${pedNet.dests.length} destinations`);
+const busNet = buildBusNetwork ? buildBusNetwork(data, net) : null;
+if (busNet) {
+  const st = busNet.services.reduce((s, sv) => s + sv.stops.length, 0);
+  const km = busNet.services.reduce((s, sv) => s + sv.len, 0) / 1000;
+  console.log(`buses: ${busNet.services.length} services (${new Set(busNet.services.map((s) => s.line)).size} lines), ${st} stops, ${km.toFixed(0)} km of route`);
+}
 
 t0 = performance.now();
-const sim = new Simulation(net, { minutes: START_H * 60, peakVehicles: Number(process.env.PEAK ?? 800), tramNet, pedNet });
+const sim = new Simulation(net, { minutes: START_H * 60, peakVehicles: Number(process.env.PEAK ?? 800), tramNet, pedNet, busNet });
 console.log(`sim init (routing + warm start): ${(performance.now() - t0).toFixed(0)} ms, ${sim.vehicles.length} vehicles, ${sim.dests.length} destinations`);
 
 // collision check: vehicles on the same lane/connector must not overlap
@@ -87,6 +94,7 @@ for (let i = 0; i < steps; i++) {
         `Ø ${(sim.stats.avgSpeed * 3.6).toFixed(1)} km/h  standing ${sim.stats.waiting}  ` +
         `arrived ${sim.stats.arrived}  stuck ${sim.stats.stuck}` +
         (sim.trams ? `  trams ${sim.trams.trams.length}` : '') +
+        (sim.buses ? `  buses ${sim.buses.count}` : '') +
         (sim.peds ? `  peds ${sim.peds.peds.length}` : '')
     );
   }
