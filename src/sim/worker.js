@@ -4,6 +4,7 @@ import { Simulation } from './core.js';
 
 let sim = null;
 let carCap = 0;
+let wantCong = false;
 
 function frame() {
   const n = sim.vehicles.length;
@@ -34,6 +35,12 @@ function frame() {
     out.trams = t;
     transfer.push(t.buf.buffer, t.ids.buffer);
     out.stats.trams = t.count;
+  }
+  if (wantCong) {
+    const c = new Uint8Array(sim.cong.length);
+    for (let i = 0; i < c.length; i++) c[i] = Math.round(sim.cong[i] * 255);
+    out.cong = c;
+    transfer.push(c.buffer);
   }
   if (sim.peds) {
     const p = sim.peds.write();
@@ -66,6 +73,7 @@ onmessage = (e) => {
     } else if (msg.type === 'config') {
       if (msg.peakVehicles) sim.peakVehicles = msg.peakVehicles;
       if (msg.peakPeds && sim.peds) sim.peds.peak = msg.peakPeds;
+      if (msg.congestion !== undefined) wantCong = msg.congestion;
     }
   } catch (err) {
     postMessage({ type: 'error', message: err.message, stack: err.stack });

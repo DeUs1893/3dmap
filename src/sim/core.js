@@ -59,6 +59,9 @@ export class Simulation {
     this.sigState = new Uint8Array(net.signals.length); // 0 green, 1 yellow, 2 red (per phase below)
     this.sigPhase = new Int16Array(net.signals.length);
     this.sigPhaseT = new Float32Array(net.signals.length);
+    // "Verkehrslage": per dirlink smoothed mean speed / free-flow speed (1 = free)
+    this.cong = new Float32Array(D).fill(1);
+    this.congT = 0;
     this.pedBlock = new Map(); // node idx → count of pedestrians crossing at a junction
     this.crossBusy = new Map(); // osm crossing node id → pedestrians on it
 
@@ -969,6 +972,7 @@ export class Simulation {
     this.laneChanges(dt);
     if (this.trams) this.trams.step(dt);
     if (this.buses) this.buses.step();
+    this.updateCongestion(dt);
 
     // removals: parked (faded out), left the map, hopelessly stuck
     let w = 0;
@@ -1003,6 +1007,29 @@ export class Simulation {
     while (this.vehicles.length < target && this.spawnBudget >= 1 && guard++ < 8) {
       const ok = this.rand() < 0.55 ? this.spawnFromGate() : this.spawnFromZone();
       if (ok) this.spawnBudget -= 1;
+    }
+  }
+
+  /** once per simulated second: EMA of the speed ratio on every dirlink */
+  updateCongestion(dt) {
+    this.congT += dt;
+    if (this.congT < 1) return;
+    const h = this.congT;
+    this.congT = 0;
+    const kOcc = 1 - Math.exp(-h / 50); // with traffic: follows within ~1 min
+    const kFree = 1 - Math.exp(-h / 140); // empty: recovers more slowly
+    const dls = this.net.dirlinks;
+    for (let i = 0; i < dls.length; i++) {
+      const free = dls[i].speed * 0.85;
+      let n = 0;
+      let sum = 0;
+      for (const arr of this.laneVeh[i]) {
+        for (const v of arr) {
+          n++;
+          sum += Math.min(1, v.v / free);
+        }
+      }
+      this.cong[i] += ((n ? sum / n : 1) - this.cong[i]) * (n ? kOcc : kFree);
     }
   }
 

@@ -1002,6 +1002,47 @@ body.touring #tour-hint {
   color: #8b93a7;
 }
 
+#traffic-legend {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr 1fr;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 8px;
+  margin-top: 10px;
+  font-size: 10px;
+  color: #8b93a7;
+}
+
+#traffic-legend.hidden {
+  display: none;
+}
+
+#traffic-legend span {
+  grid-row: 1 / 3;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+#traffic-legend i {
+  grid-column: 2 / 5;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #8c0d14, #f2661a 30%, #f9cc2e 55%, #39c766 80%);
+}
+
+#traffic-legend em {
+  font-style: normal;
+  text-align: center;
+}
+
+#traffic-legend em:first-of-type {
+  text-align: left;
+}
+
+#traffic-legend em:last-of-type {
+  text-align: right;
+}
+
 .sim-hint {
   margin-top: 8px;
   font-size: 10.5px;

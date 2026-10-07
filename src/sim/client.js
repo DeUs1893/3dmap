@@ -60,6 +60,11 @@ export class SimClient {
     this.worker.postMessage({ type: 'setClock', minutes });
   }
 
+  /** stream the per-dirlink congestion levels with every frame */
+  setCongestion(on) {
+    this.worker.postMessage({ type: 'config', congestion: on });
+  }
+
   setPeak(peakVehicles, peakPeds) {
     this.worker.postMessage({ type: 'config', peakVehicles, peakPeds });
   }

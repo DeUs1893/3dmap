@@ -24,6 +24,7 @@ import { buildRoadNetwork } from './sim/network.js';
 import { buildTramNetwork } from './sim/tramnet.js';
 import { buildPedNetwork } from './sim/pednet.js';
 import { buildBusNetwork } from './sim/busnet.js';
+import { TrafficMap } from './sim/trafficmap.js';
 import { SimClient } from './sim/client.js';
 import { VehicleView, VehicleGlow, SignalView, RouteLine, TramView, PedView, lightUniforms } from './sim/render.js';
 import { prepareWater, waterUniforms } from './water.js';
@@ -113,6 +114,29 @@ async function boot() {
     gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2.5, normalPhi: 4, radius: 8, rings: 3, samples: 12 });
     composer.addPass(gtao);
   }
+  // a single NaN/Inf sample (MSAA edge fragments evaluated outside their
+  // triangle) would be smeared by the bloom blur over half the screen
+  composer.addPass(
+    new ShaderPass({
+      uniforms: { tDiffuse: { value: null } },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        varying vec2 vUv;
+        void main() {
+          vec4 c = texture2D(tDiffuse, vUv);
+          // exponent bits all set = NaN or Inf (isnan() may be optimized away)
+          uvec4 e = floatBitsToUint(c) & 0x7f800000u;
+          bool bad = any(equal(e, uvec4(0x7f800000u)));
+          gl_FragColor = bad ? vec4(0.0, 0.0, 0.0, 1.0) : c;
+        }`,
+    })
+  );
   const bloom = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
     0.42,
@@ -291,6 +315,19 @@ async function boot() {
   // darken a hovering ribbon) and stays visible behind buildings
   const overlayScene = new THREE.Scene();
   const routeLine = new RouteLine(overlayScene);
+  const trafficMap = new TrafficMap(scene, roadNet);
+  let trafficOn = false;
+  const setTraffic = (on) => {
+    trafficOn = on;
+    trafficMap.setVisible(on);
+    sim.setCongestion(on);
+    $('traffic-btn').classList.toggle('on', on);
+    $('traffic-legend').classList.toggle('hidden', !on);
+  };
+  $('traffic-btn').addEventListener('click', () => setTraffic(!trafficOn));
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyV' && !e.repeat && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName ?? '')) setTraffic(!trafficOn);
+  });
   await Promise.race([sim.ready, new Promise((r) => setTimeout(r, 12000))]);
 
   const atmosphere = new Atmosphere(scene, renderer);
@@ -672,7 +709,7 @@ async function boot() {
   // hooks for automated visual tests
   window.__APP_READY = true;
   window.__geo = { project, groundY };
-  window.__passes = { gtao, bloom, scene, camera };
+  window.__passes = { gtao, bloom, scene, camera, composer, renderer };
   window.__teleport = (cx, cy, cz, tx, ty, tz) => {
     rig.flight = null;
     camera.position.set(cx, cy, cz);
@@ -805,7 +842,7 @@ async function boot() {
   }
 
   // test hooks for the simulation
-  window.__sim = { client: sim, vehicles, trams: tramView, peds: pedView, tramNet, pedNet, busNet, net: roadNet, inspect: (id, kind = 'car') => { inspected = { kind, id }; inspectCard.classList.remove('hidden'); refreshInspect(); }, follow: (on) => { following = on; followPos = null; } };
+  window.__sim = { client: sim, vehicles, trams: tramView, peds: pedView, tramNet, pedNet, busNet, net: roadNet, traffic: (on) => setTraffic(on), inspect: (id, kind = 'car') => { inspected = { kind, id }; inspectCard.classList.remove('hidden'); refreshInspect(); }, follow: (on) => { following = on; followPos = null; } };
 
   // ---------- loop ----------
   renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -844,6 +881,7 @@ async function boot() {
       signalView.update(simFrame.signals);
       tramView.update(simFrame.trams);
       pedView.update(simFrame.peds);
+      if (simFrame.cong) trafficMap.update(simFrame.cong);
       updateSimHud(simFrame);
       if (!dragging && Math.abs(simFrame.minutes - lastClock) > 0.04) {
         lastClock = simFrame.minutes;
