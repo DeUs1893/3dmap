@@ -367,8 +367,12 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
           #ifdef USE_BAYS
           // shop windows: dimmer display lighting, brighter under the lintel
           float shop = step(4.5, bayLayerId) * step(bayLayerId, 5.5);
-          float shopGrad = mix(0.45, 1.0, smoothstep(0.05, 0.95, fract((wbWinUv.y - 0.9) / 3.1)));
-          flicker *= mix(1.0, 0.4 * shopGrad, shop);
+          vec2 shopF = fract((wbWinUv - vec2(0.0, 0.9)) / vec2(2.7, 3.1));
+          float shopGrad = mix(0.45, 1.0, smoothstep(0.05, 0.95, shopF.y));
+          // shelves and goods behind the pane: thin dark bands, blocks of varying brightness
+          float shelf = 0.7 + 0.3 * step(0.1, fract(shopF.y * 4.0));
+          float goods = mix(0.5, 1.0, step(0.4, winHash(floor(vec2(shopF.x * 6.0, shopF.y * 4.0)) + cell * 7.0, vExtra.x)));
+          flicker *= mix(1.0, 0.45 * shopGrad * shelf * goods, shop);
           #endif
           totalEmissiveRadiance += winCol * (pane * lit * isWall * flicker) * u_windowGlow;
           float falloff = mix(0.4, exp(-max(vWin.y, 0.0) * 0.06), isWall);
