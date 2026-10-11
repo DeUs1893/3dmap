@@ -72,7 +72,10 @@ export function buildRouting(net, destinations, rand, closed = null) {
   const pen = new Float32Array(net.movements.length);
   net.movements.forEach((m, mi) => {
     const din = net.dirlinks[m.in];
-    pen[mi] = TURN_PENALTY[m.turn] + (din.ctrl >= 0 ? 7 : 0);
+    // service roads / parking aisles are destinations, not short cuts (no
+    // turning around in a parking lot to continue on the main road)
+    const service = net.dirlinks[m.out].rank >= 5 ? 90 : 0;
+    pen[mi] = TURN_PENALTY[m.turn] + (din.ctrl >= 0 ? 7 : 0) + service;
   });
 
   const VARIANTS = 2;

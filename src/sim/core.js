@@ -58,7 +58,30 @@ export class Simulation {
     this.connResT = new Float32Array(net.connectors.length);
     this.sigState = new Uint8Array(net.signals.length); // 0 green, 1 yellow, 2 red (per phase below)
     this.sigPhase = new Int16Array(net.signals.length);
-    this.sigPhaseT = new Float32Array(net.signals.length);
+    this.sigPhaseT = new Float32Array(net.signals.length); // time in the current state
+    this.sigGap = new Float32Array(net.signals.length); // time since the green phase last detected traffic
+    this.sigNext = new Int16Array(net.signals.length);
+    this.sigPedCall = new Float32Array(net.signals.length).fill(-1e9); // last pedestrian request
+    // detectors per signal and phase: the stop lines its approaches end at.
+    // Short approaches reach back onto the links feeding them — traffic held
+    // upstream (nobody stops inside a junction box) must still call green.
+    this.sigDet = net.signals.map((s) => s.phases.map(() => []));
+    const feeders = Array.from({ length: D }, () => []);
+    net.movements.forEach((m) => feeders[m.out].push(m.in));
+    const addDet = (si, p, dl, s, off, depth) => {
+      this.sigDet[si][p].push({ dl, s, off });
+      const reach = off + (s - net.dirlinks[dl].sStart);
+      if (depth < 2 && reach < 70) for (const u of feeders[dl]) addDet(si, p, u, net.dirlinks[u].sEnd, reach + 8, depth + 1);
+    };
+    net.dirlinks.forEach((d, di) => {
+      if (d.ctrl >= 0 && d.phase >= 0) addDet(d.ctrl, d.phase, di, d.sEnd, 0, 0);
+      for (const st of d.stops) if (st.ctrl >= 0) addDet(st.ctrl, st.phase, di, st.s, 0, 0);
+    });
+    for (let i = 0; i < net.signals.length; i++) {
+      // start somewhere in the first green so the junctions don't switch in sync
+      this.sigPhaseT[i] = (net.signals[i].offset % 7) | 0;
+    }
+    this.crossWait = new Map(); // zebra osm id → longest car wait in front of it (this step)
     // "Verkehrslage": per dirlink smoothed mean speed / free-flow speed (1 = free)
     this.cong = new Float32Array(D).fill(1);
     this.congT = 0;
@@ -94,27 +117,82 @@ export class Simulation {
   // -------------------------------------------------------------------------
   // signals
   // -------------------------------------------------------------------------
-  updateSignals() {
+  /**
+   * Traffic-actuated control (verkehrsabhängige Steuerung): a green phase
+   * runs at least its minimum, is extended while vehicles arrive at or queue
+   * on its stop lines and ends after a 3 s gap or at its maximum, but only
+   * when another phase (or a pedestrian request) is waiting; otherwise it
+   * rests in green. Phases without demand are skipped.
+   */
+  updateSignals(dt = 0) {
     const sigs = this.net.signals;
-    const tt = this.minutes * 60;
     for (let i = 0; i < sigs.length; i++) {
       const s = sigs[i];
-      let t = (tt + s.offset) % s.cycle;
-      let p = 0;
-      let state = 2;
-      for (; p < s.phases.length; p++) {
-        const g = s.phases[p].green;
-        if (t < g) { state = 0; break; }
-        t -= g;
-        if (t < s.yellow) { state = 1; break; }
-        t -= s.yellow;
-        if (t < s.allRed) { state = 2; break; }
-        t -= s.allRed;
+      const p = this.sigPhase[i];
+      this.sigPhaseT[i] += dt;
+      const T = this.sigPhaseT[i];
+      const st = this.sigState[i];
+      if (st === 0) {
+        const ph = s.phases[p];
+        const carPhase = ph.dls.length > 0;
+        if (carPhase && this.phaseDemand(i, p, 30)) this.sigGap[i] = 0;
+        else this.sigGap[i] += dt;
+        const minG = carPhase ? (s.kind === 'crossing' ? 16 : 7) : 10;
+        const maxG = carPhase ? ph.green * 1.6 : 12;
+        if (T >= minG) {
+          const next = this.nextDemand(i, p);
+          if (next >= 0 && (!carPhase || this.sigGap[i] > 3 || T >= maxG)) {
+            this.sigState[i] = 1;
+            this.sigPhaseT[i] = 0;
+            this.sigNext[i] = next;
+          }
+        }
+      } else if (st === 1) {
+        if (T >= s.yellow) {
+          this.sigState[i] = 2;
+          this.sigPhaseT[i] = 0;
+        }
+      } else if (T >= s.allRed) {
+        this.sigPhase[i] = this.sigNext[i];
+        this.sigState[i] = 0;
+        this.sigPhaseT[i] = 0;
+        this.sigGap[i] = 0;
       }
-      this.sigPhase[i] = Math.min(p, s.phases.length - 1);
-      this.sigState[i] = state;
-      this.sigPhaseT[i] = t;
     }
+  }
+
+  /** vehicles within `range` m of a stop line of phase p (arriving or queued) */
+  phaseDemand(si, p, range) {
+    for (const { dl, s, off } of this.sigDet[si][p]) {
+      if (off >= range) continue;
+      for (const arr of this.laneVeh[dl]) {
+        for (let k = arr.length - 1; k >= 0; k--) {
+          const v = arr[k];
+          if (v.s > s + 1) continue;
+          if (s - v.s < range - off) return true;
+          break;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** the next phase after p that has demand (cars, or waiting pedestrians), or -1 */
+  nextDemand(si, p) {
+    const s = this.net.signals[si];
+    const n = s.phases.length;
+    const ped = this.t - this.sigPedCall[si] < 15;
+    for (let k = 1; k < n; k++) {
+      const q = (p + k) % n;
+      if (s.phases[q].dls.length ? this.phaseDemand(si, q, 70) : ped) return q;
+    }
+    // pedestrians crossing the roads that have green: any other phase frees them
+    return ped && n > 1 ? (p + 1) % n : -1;
+  }
+
+  /** a pedestrian waits for red at signal si */
+  callPed(si) {
+    if (si >= 0) this.sigPedCall[si] = this.t;
   }
 
   /** 0 green, 1 yellow, 2 red for an approach in `phase` of controller `ctrl` */
@@ -263,6 +341,13 @@ export class Simulation {
 
   /** decide which movement to take at the end of the current dirlink */
   planMovement(veh) {
+    this.planRoute(veh);
+    // nowhere to go and not leaving the map (dead end): park at its end
+    const d = this.net.dirlinks[veh.dl];
+    if (veh.mv < 0 && veh.park < 0 && !this.net.nodes[d.to].boundary) veh.park = Math.max(veh.s + 1, d.sEnd - 4);
+  }
+
+  planRoute(veh) {
     if (veh.bus) return this.planBus(veh);
     const d = this.net.dirlinks[veh.dl];
     if (veh.dest < 0) {
@@ -309,7 +394,12 @@ export class Simulation {
   /** any movement at the end of dirlink d, preferring open streets */
   randomMovement(d) {
     if (!d.movements.length) return -1;
-    const open = d.movements.filter((mi) => !this.closed[this.net.movements[mi].out]);
+    const net = this.net;
+    // open streets that lead on (or off the map), no dead ends
+    const open = d.movements.filter((mi) => {
+      const o = net.movements[mi].out;
+      return !this.closed[o] && (net.dirlinks[o].movements.length > 0 || net.nodes[net.dirlinks[o].to].boundary);
+    });
     const list = open.length ? open : d.movements;
     return list[Math.floor(this.rand() * list.length)];
   }
@@ -500,7 +590,6 @@ export class Simulation {
     const before = demandAt(this.minutes);
     this.minutes = minutes;
     const after = demandAt(minutes);
-    this.updateSignals();
     if (Math.abs(after - before) > 0.15) {
       for (const v of this.vehicles) this.detach(v);
       this.vehicles = [];
@@ -644,6 +733,10 @@ export class Simulation {
         }
       }
     }
+    if (!ok) {
+      const ci = this.connFor(mv, lane);
+      if (ci >= 0 && this.connRes[ci] === veh.id) this.connRes[ci] = 0;
+    }
     veh.go = ok ? 1 : -1;
     veh.goMv = mv;
     veh.why = ok ? null : this.denyReason;
@@ -687,7 +780,10 @@ export class Simulation {
         for (const cr of d.crossings) {
           const dist = cr.s - 2.5 - veh.s;
           if (dist < -1 || dist > 45) continue;
-          if (this.crossBusy.get(cr.node) && dist > (veh.v * veh.v) / (2 * 6)) acc = Math.min(acc, this.idmStop(veh, v0, Math.max(0.1, dist)));
+          if (this.crossBusy.get(cr.node) && dist > (veh.v * veh.v) / (2 * 6)) {
+            acc = Math.min(acc, this.idmStop(veh, v0, Math.max(0.1, dist)));
+            if (dist < 12) this.crossWait.set(cr.node, Math.max(this.crossWait.get(cr.node) ?? 0, veh.wait));
+          }
         }
       }
       if (veh.park >= 0) {
@@ -1020,10 +1116,11 @@ export class Simulation {
   step(dt) {
     this.t += dt;
     this.minutes = (this.minutes + dt / 60) % 1440;
-    this.updateSignals();
+    this.updateSignals(dt);
     if (this.peds) this.peds.step(dt);
 
     const vs = this.vehicles;
+    this.crossWait.clear();
     for (let i = 0; i < vs.length; i++) if (!vs[i].inBay) this.computeAccel(vs[i]);
     for (let i = 0; i < vs.length; i++) {
       if (vs[i].inBay) this.buses.bay(vs[i], dt);

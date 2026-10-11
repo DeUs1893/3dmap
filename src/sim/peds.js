@@ -286,7 +286,10 @@ export class PedSystem {
       const d = rn.dirlinks[di];
       if (d.to === cn && d.ctrl >= 0) {
         controlled = true;
-        if (sim.lightFor(d.ctrl, d.phase) !== 2) return false;
+        if (sim.lightFor(d.ctrl, d.phase) !== 2) {
+          sim.callPed(d.ctrl); // request button
+          return false;
+        }
       }
     }
     if (controlled) return true;
@@ -324,9 +327,15 @@ export class PedSystem {
     return this.nodeConns.get(cn) ?? [];
   }
 
-  safeAtCrossing(cross) {
+  safeAtCrossing(cross, osm) {
     const sim = this.sim;
-    if (cross.ctrl >= 0) return sim.lightFor(cross.ctrl, 0) === 2;
+    if (cross.ctrl >= 0) {
+      if (sim.lightFor(cross.ctrl, 0) === 2) return true;
+      sim.callPed(cross.ctrl);
+      return false;
+    }
+    // a car has been waiting a while: let it through before stepping out
+    if ((sim.crossWait.get(osm) ?? 0) > 10) return false;
     for (const { dl, s } of cross.dls) {
       for (const lane of sim.laneVeh[dl]) {
         for (const v of lane) {
@@ -526,7 +535,7 @@ export class PedSystem {
       if (!e.car && node.cross && !p.claim) {
         const toNode = p.dir > 0 ? e.pl.len - p.s : p.s;
         if (toNode < node.cross.half + 1.2 && toNode > node.cross.half - 1) {
-          if (!this.safeAtCrossing(node.cross)) {
+          if (!this.safeAtCrossing(node.cross, node.osm)) {
             p.wait += dt;
             if (p.wait < 50) {
               this.pose(p);
