@@ -60,6 +60,11 @@ export class SimClient {
     this.worker.postMessage({ type: 'setClock', minutes });
   }
 
+  /** change a signal controller (max green of a phase, fixed-time mode) */
+  setSignal(si, patch) {
+    this.worker.postMessage({ type: 'signal', si, patch });
+  }
+
   /** close / reopen a street link (both directions) */
   setClosure(link, on) {
     this.worker.postMessage({ type: 'closure', link, on });

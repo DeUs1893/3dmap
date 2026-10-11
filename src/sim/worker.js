@@ -46,6 +46,7 @@ function frame() {
     }
     out.cong = c;
     transfer.push(c.buffer);
+    out.kpi = sim.kpis();
   }
   if (sim.peds) {
     const p = sim.peds.write();
@@ -69,6 +70,9 @@ onmessage = (e) => {
       // never fall behind more than ~6 simulated minutes per request
       sim.advance(Math.min(msg.dt, 360), msg.dt > 30 ? 0.4 : 0.2);
       sim.lastStepMs = performance.now() - t0;
+      frame();
+    } else if (msg.type === 'signal') {
+      sim.setSignal(msg.si, msg.patch);
       frame();
     } else if (msg.type === 'closure') {
       sim.setClosure(msg.link, msg.on);

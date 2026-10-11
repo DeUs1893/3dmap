@@ -76,6 +76,19 @@
           <div><b id="st-buses">–</b><span>Busse</span></div>
           <div><b id="st-peds">–</b><span>Passanten</span></div>
         </div>
+        <div id="kpi-panel" class="hidden">
+          <div class="kpi-head">
+            <span>Kennzahlen <em id="kpi-span"></em></span>
+            <button id="kpi-ref" title="Aktuelle Werte als Vergleichsbasis merken (z. B. vor einer Sperrung)">Als Referenz merken</button>
+          </div>
+          <div class="kpi-grid">
+            <div><b id="kpi-trips">–</b><span>Fahrten/h</span><i id="kpi-trips-d"></i></div>
+            <div><b id="kpi-speed">–</b><span>Ø km/h</span><i id="kpi-speed-d"></i></div>
+            <div><b id="kpi-stand">–</b><span>Standzeit/Fahrt</span><i id="kpi-stand-d"></i></div>
+            <div><b id="kpi-jam">–</b><span>Stau-km</span><i id="kpi-jam-d"></i></div>
+          </div>
+          <p class="kpi-ref-note" id="kpi-ref-note"></p>
+        </div>
         <div id="traffic-legend" class="hidden">
           <span>Verkehrslage</span>
           <i></i>
@@ -90,6 +103,7 @@
         <h2 id="ins-title"></h2>
         <p class="ins-status" id="ins-status"></p>
         <dl id="ins-rows"></dl>
+        <div id="ins-extra"></div>
         <div class="ins-actions">
           <button id="ins-follow"><svg><use href="#i-follow"/></svg>Folgen</button>
           <button id="ins-close" class="hidden"><svg><use href="#i-close"/></svg><span>Sperren</span></button>

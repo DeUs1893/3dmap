@@ -323,6 +323,7 @@ async function boot() {
     sim.setCongestion(on);
     $('traffic-btn').classList.toggle('on', on);
     $('traffic-legend').classList.toggle('hidden', !on);
+    $('kpi-panel').classList.toggle('hidden', !on);
   };
   $('traffic-btn').addEventListener('click', () => setTraffic(!trafficOn));
   window.addEventListener('keydown', (e) => {
@@ -727,6 +728,51 @@ async function boot() {
 
   // ---------- live simulation HUD, picking, inspector, follow cam ----------
   const fmtInt = (n) => Math.round(n).toLocaleString('de-DE');
+  const fmtDec = (n) => n.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  // key figures (tool mode) with an optional reference snapshot to compare against
+  let kpiNow = null;
+  let kpiRef = null;
+  let kpiRefLabel = '';
+  const KPI = [
+    // id, field, format, higher is better
+    ['trips', 'tripsPerHour', (v) => fmtInt(v), true],
+    ['speed', 'avgSpeed', (v) => fmtDec(v), true],
+    ['stand', 'standPerTrip', (v) => `${Math.round(v)} s`, false],
+    ['jam', 'jamKm', (v) => fmtDec(v), false],
+  ];
+  function updateKpis(k) {
+    kpiNow = k;
+    $('kpi-span').textContent = k.settling ? '· schwingt ein …' : `· letzte ${Math.round(k.span / 60)} min`;
+    for (const [id, field, fmt, higherBetter] of KPI) {
+      $(`kpi-${id}`).textContent = k.trips || field === 'jamKm' || field === 'tripsPerHour' ? fmt(k[field]) : '–';
+      const el = $(`kpi-${id}-d`);
+      if (!kpiRef) {
+        el.textContent = '';
+        continue;
+      }
+      const a = kpiRef[field];
+      const b = k[field];
+      const rel = Math.abs(a) > 1e-6 ? (b - a) / Math.abs(a) : b > 1e-6 ? 1 : 0;
+      const small = field === 'jamKm' ? Math.abs(b - a) < 0.15 : Math.abs(rel) < 0.03;
+      el.textContent = small ? '±0' : `${rel > 0 ? '+' : '−'}${Math.abs(rel * 100).toFixed(0)} %`;
+      el.className = small ? 'same' : (rel > 0) === higherBetter ? 'good' : 'bad';
+    }
+  }
+  $('kpi-ref').addEventListener('click', () => {
+    if (kpiRef) {
+      kpiRef = null;
+      $('kpi-ref').textContent = 'Als Referenz merken';
+      $('kpi-ref').classList.remove('on');
+      $('kpi-ref-note').textContent = '';
+    } else if (kpiNow) {
+      kpiRef = { ...kpiNow };
+      kpiRefLabel = $('sim-clock').textContent;
+      $('kpi-ref').textContent = 'Referenz löschen';
+      $('kpi-ref').classList.add('on');
+      $('kpi-ref-note').textContent = `Vergleich mit dem Stand von ${kpiRefLabel} Uhr — Werte brauchen einige Minuten Simulation, um sich einzuschwingen`;
+    }
+    if (kpiNow) updateKpis(kpiNow);
+  });
   let hudFrame = 0;
   function updateSimHud(f) {
     if (hudFrame++ % 10) return;
@@ -776,8 +822,11 @@ async function boot() {
     $('ins-kind').textContent = isLink
       ? 'Straßenabschnitt'
       : info.kind === 'car' ? (info.type === 'Bus' ? 'Linienbus' : 'Fahrzeug') : info.kind === 'tram' ? 'Straßenbahn' : 'Passant';
-    $('ins-follow').classList.toggle('hidden', isLink);
+    const isSignal = info.kind === 'signal';
+    if (isSignal) $('ins-kind').textContent = 'Ampelsteuerung';
+    $('ins-follow').classList.toggle('hidden', isLink || isSignal);
     $('ins-close').classList.toggle('hidden', !isLink);
+    renderSignalControls(isSignal ? info : null);
     if (isLink) {
       $('ins-close').querySelector('span').textContent = info.closed ? 'Sperrung aufheben' : 'Für Autos sperren';
       $('ins-close').classList.toggle('on', info.closed);
@@ -798,6 +847,42 @@ async function boot() {
     routeLine.set(info.route);
   }
   setInterval(refreshInspect, 1000);
+
+  // signal controllers (tool mode): phases with their max green, mode switch
+  function renderSignalControls(info) {
+    const box = $('ins-extra');
+    if (!info) {
+      box.innerHTML = '';
+      return;
+    }
+    const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+    box.innerHTML =
+      `<div class="sig-phases">${info.phases
+        .map(
+          (p, i) => `<div class="sig-phase${p.active ? ' active' : ''}">
+            <strong title="${esc(p.label)}">${i + 1} · ${esc(p.label)}</strong>
+            <small>${p.cars ? `${p.waiting} wartend` : 'auf Anforderung'}</small>
+            <div class="sig-step">${
+              p.cars
+                ? `<button data-phase="${i}" data-d="-5" title="Maximalgrün kürzer">−</button><span>${p.maxGreen} s</span><button data-phase="${i}" data-d="5" title="Maximalgrün länger">+</button>`
+                : '<span>12 s</span>'
+            }</div>
+          </div>`
+        )
+        .join('')}</div>
+      <button class="sig-mode${info.fixed ? ' on' : ''}" id="sig-mode">${info.fixed ? 'Festzeit aktiv · auf verkehrsabhängig umstellen' : 'Auf Festzeit umstellen'}</button>`;
+    box.querySelectorAll('.sig-step button').forEach((b) =>
+      b.addEventListener('click', () => {
+        const p = Number(b.dataset.phase);
+        sim.setSignal(info.id, { phase: p, maxGreen: info.phases[p].maxGreen + Number(b.dataset.d) });
+        setTimeout(refreshInspect, 120);
+      })
+    );
+    $('sig-mode').addEventListener('click', () => {
+      sim.setSignal(info.id, { fixed: !info.fixed });
+      setTimeout(refreshInspect, 120);
+    });
+  }
 
   // road closures (tool mode): the inspector card of a street segment
   let closeTarget = null;
@@ -854,10 +939,24 @@ async function boot() {
       pedHit && { ...pedHit, kind: 'ped' },
     ].filter(Boolean);
     if (!cands.length && trafficOn) {
-      // traffic map: pick the street segment under the cursor
+      // traffic map: a signalized junction near the cursor, else the street segment
       const g = groundHit(raycaster.ray);
-      const dl = g ? trafficMap.pickAt(g.x, g.z, Math.max(8, g.t * 0.012)) : -1;
-      if (dl >= 0) cands.push({ kind: 'link', id: dl, distance: g.t });
+      if (g) {
+        let si = -1;
+        let best = Math.max(14, g.t * 0.012);
+        roadNet.signals.forEach((s, i) => {
+          const d = Math.hypot(s.x - g.x, s.z - g.z);
+          if (d < best) {
+            best = d;
+            si = i;
+          }
+        });
+        if (si >= 0) cands.push({ kind: 'signal', id: si, distance: g.t });
+        else {
+          const dl = trafficMap.pickAt(g.x, g.z, Math.max(8, g.t * 0.012));
+          if (dl >= 0) cands.push({ kind: 'link', id: dl, distance: g.t });
+        }
+      }
     }
     if (!cands.length) return;
     cands.sort((a, b) => a.distance - b.distance);
@@ -932,6 +1031,7 @@ async function boot() {
       tramView.update(simFrame.trams);
       pedView.update(simFrame.peds);
       if (simFrame.cong) trafficMap.update(simFrame.cong);
+      if (simFrame.kpi && hudFrame % 10 === 0) updateKpis(simFrame.kpi);
       updateSimHud(simFrame);
       if (!dragging && Math.abs(simFrame.minutes - lastClock) > 0.04) {
         lastClock = simFrame.minutes;

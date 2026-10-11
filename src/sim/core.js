@@ -9,7 +9,7 @@
 // the exit has room, no conflicting path is occupied and nobody with
 // right of way is about to arrive. Demand follows a weekday profile.
 import { samplePose, rng } from './geom.js';
-import { buildRouting } from './routing.js';
+import { Router } from './routing.js';
 import { TramSystem } from './trams.js';
 import { PedSystem } from './peds.js';
 import { BusSystem } from './buses.js';
@@ -62,6 +62,9 @@ export class Simulation {
     this.sigGap = new Float32Array(net.signals.length); // time since the green phase last detected traffic
     this.sigNext = new Int16Array(net.signals.length);
     this.sigPedCall = new Float32Array(net.signals.length).fill(-1e9); // last pedestrian request
+    // editable timing (tool mode): max green per phase, fixed-time switch
+    this.sigMax = net.signals.map((s) => s.phases.map((p) => (p.dls.length ? Math.round(p.green * 1.6) : 12)));
+    this.sigFixed = new Uint8Array(net.signals.length);
     // detectors per signal and phase: the stop lines its approaches end at.
     // Short approaches reach back onto the links feeding them — traffic held
     // upstream (nobody stops inside a junction box) must still call green.
@@ -82,6 +85,10 @@ export class Simulation {
       this.sigPhaseT[i] = (net.signals[i].offset % 7) | 0;
     }
     this.crossWait = new Map(); // zebra osm id → longest car wait in front of it (this step)
+    // key figures (rolling window): finished trips and stuck removals
+    this.tripLog = [];
+    this.stuckLog = [];
+    this.kpiStart = 0;
     // "Verkehrslage": per dirlink smoothed mean speed / free-flow speed (1 = free)
     this.cong = new Float32Array(D).fill(1);
     this.congT = 0;
@@ -97,7 +104,11 @@ export class Simulation {
     this.destOfDl = Array.from({ length: D }, () => []);
     this.dests.forEach((d, i) => d.dls.forEach((dl) => this.destOfDl[dl].push(i)));
     this.closed = new Uint8Array(D); // road closures (tool mode)
-    this.routes = buildRouting(net, this.dests, this.rand, this.closed);
+    this.router = new Router(net, this.dests, this.rand, this.closed);
+    this.routes = this.router.tables; // [variant][dest] → next movement per dirlink
+    this.routeAcc = 0;
+    this.routeIdx = 0;
+    this.liveRouting = opts.liveRouting !== false;
 
     this.entryGates = net.gates.filter((g) => g.entry >= 0 && g.rank <= 3);
     this.gateDest = new Map();
@@ -138,8 +149,15 @@ export class Simulation {
         if (carPhase && this.phaseDemand(i, p, 30)) this.sigGap[i] = 0;
         else this.sigGap[i] += dt;
         const minG = carPhase ? (s.kind === 'crossing' ? 16 : 7) : 10;
-        const maxG = carPhase ? ph.green * 1.6 : 12;
-        if (T >= minG) {
+        const maxG = this.sigMax[i][p];
+        if (this.sigFixed[i]) {
+          // fixed time: every phase runs its full green, in order
+          if (T >= maxG) {
+            this.sigState[i] = 1;
+            this.sigPhaseT[i] = 0;
+            this.sigNext[i] = (p + 1) % s.phases.length;
+          }
+        } else if (T >= minG) {
           const next = this.nextDemand(i, p);
           if (next >= 0 && (!carPhase || this.sigGap[i] > 3 || T >= maxG)) {
             this.sigState[i] = 1;
@@ -188,6 +206,54 @@ export class Simulation {
     }
     // pedestrians crossing the roads that have green: any other phase frees them
     return ped && n > 1 ? (p + 1) % n : -1;
+  }
+
+  /** tool mode: change a signal's max green for one phase and/or its mode */
+  setSignal(si, { phase, maxGreen, fixed } = {}) {
+    if (!this.net.signals[si]) return;
+    if (phase !== undefined && maxGreen !== undefined) this.sigMax[si][phase] = Math.max(8, Math.min(120, Math.round(maxGreen)));
+    if (fixed !== undefined) this.sigFixed[si] = fixed ? 1 : 0;
+  }
+
+  /** live state of one signal controller for the inspector */
+  inspectSignal(si) {
+    const net = this.net;
+    const s = net.signals[si];
+    if (!s) return null;
+    const phases = s.phases.map((ph, p) => {
+      const names = new Set();
+      let waiting = 0;
+      for (const { dl, off } of this.sigDet[si][p]) {
+        if (off > 0) continue;
+        const d = net.dirlinks[dl];
+        if (d.name) names.add(d.name);
+        for (const arr of this.laneVeh[dl]) for (const v of arr) if (v.v < 0.5 && d.sEnd - v.s < 120) waiting++;
+      }
+      return {
+        label: ph.dls.length ? [...names].slice(0, 2).join(' / ') || 'Zufahrt ohne Namen' : 'Fußgänger',
+        maxGreen: this.sigMax[si][p],
+        waiting,
+        cars: ph.dls.length > 0,
+        active: this.sigPhase[si] === p,
+      };
+    });
+    const allNames = new Set();
+    for (const ph of phases) if (ph.cars) for (const n of ph.label.split(' / ')) allNames.add(n);
+    const st = this.sigState[si];
+    const T = Math.round(this.sigPhaseT[si]);
+    const status = st === 0 ? `Phase ${this.sigPhase[si] + 1} grün seit ${T} s` : st === 1 ? 'Gelb' : 'Räumzeit (alle Rot)';
+    return {
+      kind: 'signal',
+      id: si,
+      title: s.kind === 'crossing' ? 'Fußgängerampel' : [...allNames].slice(0, 3).join(' · ') || 'Ampelkreuzung',
+      status,
+      fixed: !!this.sigFixed[si],
+      phases,
+      rows: [
+        ['Steuerung', this.sigFixed[si] ? 'Festzeit (feste Umlaufzeit)' : 'verkehrsabhängig'],
+        ['Phasen', String(s.phases.length)],
+      ],
+    };
   }
 
   /** a pedestrian waits for red at signal si */
@@ -281,6 +347,7 @@ export class Simulation {
       color: this.rand(),
       born: this.t,
       dist: 0,
+      standT: 0, // time spent standing (s)
       bus, // { svc, i (index in the line's dirlinks), stop, dwell } for scheduled buses
     };
     this.planMovement(veh);
@@ -409,7 +476,7 @@ export class Simulation {
     const L = this.net.links[link];
     if (!L) return;
     for (const dl of L.dl) if (dl >= 0) this.closed[dl] = on ? 1 : 0;
-    this.routes = buildRouting(this.net, this.dests, this.rand, this.closed);
+    this.router.rebuildAll();
     for (const v of this.vehicles) {
       if (v.conn >= 0 || v.inBay || v.park >= 0) continue;
       v.go = 0;
@@ -579,6 +646,7 @@ export class Simulation {
       if (dest < 0 || this.routes[0][dest][di] === -1) continue;
       const veh = this.makeVehicle(type, di, lane, s, d.speed * 0.55, dest);
       veh.fade = 1;
+      veh.warm = true; // started mid-trip: no trip statistics
       // the route may need another lane: start in an allowed one if possible
       this.addVehicle(veh);
     }
@@ -593,6 +661,9 @@ export class Simulation {
     if (Math.abs(after - before) > 0.15) {
       for (const v of this.vehicles) this.detach(v);
       this.vehicles = [];
+      this.tripLog.length = 0;
+      this.stuckLog.length = 0;
+      this.kpiStart = this.t;
       this.warmStart();
       this.buses?.reset(true);
     } else this.buses?.reset(false);
@@ -1052,6 +1123,7 @@ export class Simulation {
     veh.dist += ds;
     veh.brake = veh.acc < -0.6 || v1 < 0.05 ? 1 : 0;
     if (v1 < 0.3) veh.wait += dt;
+    if (v1 < 0.5) veh.standT += dt;
     else if (v1 > 2) veh.wait = 0;
     // lateral settle after a lane change (~2.5 s)
     if (veh.latOff !== 0) {
@@ -1130,6 +1202,15 @@ export class Simulation {
     if (this.trams) this.trams.step(dt);
     if (this.buses) this.buses.step();
     this.updateCongestion(dt);
+    // live rerouting: destination after destination gets tables with the
+    // current travel times (a full sweep every ~5 simulated minutes)
+    if (this.liveRouting) {
+      this.routeAcc += (dt * this.dests.length) / 300;
+      while (this.routeAcc >= 1) {
+        this.routeAcc -= 1;
+        this.refreshRoute();
+      }
+    }
 
     // removals: parked (faded out), left the map, hopelessly stuck
     let w = 0;
@@ -1141,11 +1222,16 @@ export class Simulation {
       if (veh.wait > 150 && veh.fadeDir > 0) {
         veh.fadeDir = -1;
         this.stats.stuck++;
+        this.stuckLog.push(this.t);
       }
       const gone = veh.fadeDir === -2 || (veh.fadeDir === -1 && veh.fade <= 0);
       if (gone) {
         this.detach(veh);
-        if (veh.fadeDir === -2 || veh.park >= 0) this.stats.arrived++;
+        if (veh.fadeDir === -2 || veh.park >= 0) {
+          this.stats.arrived++;
+          // throughput counts every arrival; times only trips seen from their start
+          if (veh.type !== BUS_TYPE) this.tripLog.push({ t: this.t, dur: this.t - veh.born, dist: veh.dist, stand: veh.standT, full: !veh.warm });
+        }
         continue;
       }
       if (veh.v < 0.5) waiting++;
@@ -1165,6 +1251,58 @@ export class Simulation {
       const ok = this.rand() < 0.55 ? this.spawnFromGate() : this.spawnFromZone();
       if (ok) this.spawnBudget -= 1;
     }
+  }
+
+  /** key figures over the last `win` simulated seconds (finished car trips) */
+  kpis(win = 900) {
+    const from = this.t - win;
+    while (this.tripLog.length && this.tripLog[0].t < from) this.tripLog.shift();
+    while (this.stuckLog.length && this.stuckLog[0] < from) this.stuckLog.shift();
+    const span = Math.max(60, Math.min(win, this.t - this.kpiStart));
+    let dur = 0;
+    let dist = 0;
+    let stand = 0;
+    let full = 0;
+    for (const r of this.tripLog) {
+      if (!r.full) continue;
+      full++;
+      dur += r.dur;
+      dist += r.dist;
+      stand += r.stand;
+    }
+    const n = this.tripLog.length;
+    let jam = 0;
+    let slow = 0;
+    const dls = this.net.dirlinks;
+    for (let i = 0; i < dls.length; i++) {
+      const d = dls[i];
+      if (d.rank > 3 || this.closed[i]) continue;
+      if (this.cong[i] < 0.3) jam += d.sEnd - d.sStart;
+      else if (this.cong[i] < 0.55) slow += d.sEnd - d.sStart;
+    }
+    return {
+      span,
+      tripsPerHour: (n * 3600) / span,
+      avgSpeed: dur > 0 ? (dist / dur) * 3.6 : 0,
+      avgTripMin: full ? dur / full / 60 : 0,
+      standPerTrip: full ? stand / full : 0,
+      stuckPerHour: (this.stuckLog.length * 3600) / span,
+      jamKm: jam / 1000,
+      slowKm: slow / 1000,
+      trips: full,
+      // short trips finish first: the averages settle after ~15 simulated minutes
+      settling: this.t - this.kpiStart < 900,
+    };
+  }
+
+  refreshRoute() {
+    const r = this.router;
+    if (this.routeIdx === 0) {
+      // travel time grows as the speed ratio drops (capped: a jam costs ≤ 4×)
+      for (let i = 0; i < r.load.length; i++) r.load[i] = Math.min(4, 1 / Math.max(0.25, this.cong[i]));
+    }
+    r.rebuild(this.routeIdx);
+    this.routeIdx = (this.routeIdx + 1) % this.dests.length;
   }
 
   /** once per simulated second: EMA of the speed ratio on every dirlink */
@@ -1323,6 +1461,7 @@ export class Simulation {
 
   inspectAny(kind, id) {
     if (kind === 'link') return this.inspectLink(id);
+    if (kind === 'signal') return this.inspectSignal(id);
     if (kind === 'tram') return this.trams?.inspect(id) ?? null;
     if (kind === 'ped') return this.peds?.inspect(id) ?? null;
     return this.inspect(id);
