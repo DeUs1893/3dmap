@@ -81,7 +81,9 @@ export class BusSystem {
       const d = sim.net.dirlinks[sv.dls[0]];
       const L = VEHICLE_TYPES[BUS_TYPE].len;
       const s = d.sStart + L + 0.5;
-      if (s < d.sEnd && sim.laneHasRoom(sv.dls[0], 0, s, L + 2, 18)) {
+      if (sim.closed[sv.dls[0]]) {
+        this.next[i] += hw * 60; // first street closed: this departure is cancelled
+      } else if (s < d.sEnd && sim.laneHasRoom(sv.dls[0], 0, s, L + 2, 18)) {
         this.spawn(i, 0, s, sv.startsAtEdge ? Math.min(d.speed * 0.8, 11) : 0, 0);
         this.next[i] += hw * 60 * (0.9 + sim.rand() * 0.2);
       } else {

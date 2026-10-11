@@ -37,8 +37,13 @@ function frame() {
     out.stats.trams = t.count;
   }
   if (wantCong) {
-    const c = new Uint8Array(sim.cong.length);
-    for (let i = 0; i < c.length; i++) c[i] = Math.round(sim.cong[i] * 255);
+    // per dirlink: level 0..255, closed flag
+    const D = sim.cong.length;
+    const c = new Uint8Array(D * 2);
+    for (let i = 0; i < D; i++) {
+      c[i * 2] = Math.round(sim.cong[i] * 255);
+      c[i * 2 + 1] = sim.closed[i] ? 255 : 0;
+    }
     out.cong = c;
     transfer.push(c.buffer);
   }
@@ -64,6 +69,9 @@ onmessage = (e) => {
       // never fall behind more than ~6 simulated minutes per request
       sim.advance(Math.min(msg.dt, 360), msg.dt > 30 ? 0.4 : 0.2);
       sim.lastStepMs = performance.now() - t0;
+      frame();
+    } else if (msg.type === 'closure') {
+      sim.setClosure(msg.link, msg.on);
       frame();
     } else if (msg.type === 'setClock') {
       sim.setClock(msg.minutes);

@@ -60,6 +60,11 @@ export class SimClient {
     this.worker.postMessage({ type: 'setClock', minutes });
   }
 
+  /** close / reopen a street link (both directions) */
+  setClosure(link, on) {
+    this.worker.postMessage({ type: 'closure', link, on });
+  }
+
   /** stream the per-dirlink congestion levels with every frame */
   setCongestion(on) {
     this.worker.postMessage({ type: 'config', congestion: on });

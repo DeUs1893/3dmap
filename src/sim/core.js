@@ -73,7 +73,8 @@ export class Simulation {
     for (const z of net.zones) this.dests.push({ kind: 'zone', zone: z, dls: z.dls, weight: z.weight, name: z.name });
     this.destOfDl = Array.from({ length: D }, () => []);
     this.dests.forEach((d, i) => d.dls.forEach((dl) => this.destOfDl[dl].push(i)));
-    this.routes = buildRouting(net, this.dests, this.rand);
+    this.closed = new Uint8Array(D); // road closures (tool mode)
+    this.routes = buildRouting(net, this.dests, this.rand, this.closed);
 
     this.entryGates = net.gates.filter((g) => g.entry >= 0 && g.rank <= 3);
     this.gateDest = new Map();
@@ -210,6 +211,7 @@ export class Simulation {
 
   /** does dirlink `out` still lead to the vehicle's goal? */
   reaches(veh, out) {
+    if (this.closed[out]) return false;
     if (veh.bus) return this.buses.services[veh.bus.svc].dls.indexOf(out, veh.bus.i) >= 0;
     return veh.dest >= 0 && this.routes[veh.variant][veh.dest][out] !== -1;
   }
@@ -250,8 +252,8 @@ export class Simulation {
       }
       return;
     }
-    if (mv < 0) {
-      this.leaveLine(veh);
+    if (mv < 0 || this.closed[this.net.movements[mv].out]) {
+      this.leaveLine(veh); // closed or broken line: carry on as a normal vehicle
       this.planMovement(veh);
       return;
     }
@@ -270,7 +272,7 @@ export class Simulation {
         if (g >= 0 && this.routes[veh.variant][g][veh.dl] !== -1) veh.dest = g;
       }
       if (veh.dest < 0) {
-        veh.mv = d.movements.length ? d.movements[Math.floor(this.rand() * d.movements.length)] : -1;
+        veh.mv = this.randomMovement(d);
         return;
       }
     }
@@ -287,7 +289,7 @@ export class Simulation {
           return;
         }
         // street too short to park: keep driving within the zone
-        veh.mv = d.movements.length ? d.movements[Math.floor(this.rand() * d.movements.length)] : -1;
+        veh.mv = this.randomMovement(d);
         return;
       }
       veh.mv = -1; // gate exit: drive off the map
@@ -300,8 +302,63 @@ export class Simulation {
       return;
     }
     // unreachable: wander and pick a new destination later
-    veh.mv = d.movements.length ? d.movements[Math.floor(this.rand() * d.movements.length)] : -1;
+    veh.mv = this.randomMovement(d);
     veh.dest = -1;
+  }
+
+  /** any movement at the end of dirlink d, preferring open streets */
+  randomMovement(d) {
+    if (!d.movements.length) return -1;
+    const open = d.movements.filter((mi) => !this.closed[this.net.movements[mi].out]);
+    const list = open.length ? open : d.movements;
+    return list[Math.floor(this.rand() * list.length)];
+  }
+
+  /** closes / reopens both directions of a street link and reroutes everybody */
+  setClosure(link, on) {
+    const L = this.net.links[link];
+    if (!L) return;
+    for (const dl of L.dl) if (dl >= 0) this.closed[dl] = on ? 1 : 0;
+    this.routes = buildRouting(this.net, this.dests, this.rand, this.closed);
+    for (const v of this.vehicles) {
+      if (v.conn >= 0 || v.inBay || v.park >= 0) continue;
+      v.go = 0;
+      this.planMovement(v);
+    }
+  }
+
+  /** live figures of one street segment for the inspector */
+  inspectLink(dl) {
+    const net = this.net;
+    const d = net.dirlinks[dl];
+    if (!d) return null;
+    let n = 0;
+    let stand = 0;
+    for (const arr of this.laneVeh[dl]) {
+      for (const v of arr) {
+        n++;
+        if (v.v < 0.5) stand++;
+      }
+    }
+    const closed = !!this.closed[dl];
+    const lvl = this.cong[dl];
+    const avg = lvl * d.speed * 0.85 * 3.6;
+    const state = closed ? 'gesperrt' : lvl > 0.75 ? 'frei' : lvl > 0.5 ? 'dicht' : lvl > 0.28 ? 'zähfließend' : 'Stau';
+    return {
+      kind: 'link',
+      id: dl,
+      link: d.link,
+      closed,
+      title: d.name ?? 'Straße ohne Namen',
+      status: state,
+      rows: [
+        ['Ø Tempo', closed ? '—' : `${Math.round(avg)} km/h (erlaubt ${Math.round(d.speed * 3.6)})`],
+        ['Fahrzeuge', `${n}${n ? ` · ${stand} stehen` : ''}`],
+        ['Fahrstreifen', `${d.lanes} in dieser Richtung`],
+        ['Länge', `${Math.round(d.pl.len)} m`],
+        ['Ampel', d.ctrl >= 0 ? 'am Ende des Abschnitts' : '—'],
+      ],
+    };
   }
 
   /** route lookup for a dirlink without side effects (−1 = arrive / unknown) */
@@ -371,6 +428,7 @@ export class Simulation {
     const g = this.weighted(this.entryGates, (x) => x.weight);
     if (!g) return false;
     const d = this.net.dirlinks[g.entry];
+    if (this.closed[g.entry]) return false;
     const lane = Math.floor(this.rand() * d.lanes);
     const type = this.pickType();
     const L = VEHICLE_TYPES[type].len;
@@ -389,6 +447,7 @@ export class Simulation {
     if (zi === undefined) return false;
     const zone = this.dests[zi].zone;
     const dl = zone.dls[Math.floor(this.rand() * zone.dls.length)];
+    if (this.closed[dl]) return false;
     const d = this.net.dirlinks[dl];
     const s = d.sStart + 6 + this.rand() * Math.max(0, d.sEnd - d.sStart - 14);
     const type = this.rand() < 0.93 ? 0 : 1;
@@ -415,7 +474,7 @@ export class Simulation {
     const RANK_W = [3, 3, 2, 0.7, 0.4, 0.15, 0.1];
     const candidates = [];
     dls.forEach((d, i) => {
-      if (d.sEnd - d.sStart > 12 && !this.net.nodes[d.from].boundary) candidates.push(i);
+      if (d.sEnd - d.sStart > 12 && !this.net.nodes[d.from].boundary && !this.closed[i]) candidates.push(i);
     });
     let tries = 0;
     while (this.vehicles.length < target && tries++ < target * 12) {
@@ -494,6 +553,7 @@ export class Simulation {
   canEnter(veh, d, distToLine, mv = veh.mv, lane = veh.lane, reserve = true) {
     const net = this.net;
     if (mv < 0) return this.deny("no-route");
+    if (this.closed[net.movements[mv].out]) return this.deny('closed');
     const ci = this.connFor(mv, lane);
     if (ci < 0) return this.deny("wrong-lane");
     // a tram is passing through this turning path
@@ -1165,6 +1225,7 @@ export class Simulation {
   }
 
   inspectAny(kind, id) {
+    if (kind === 'link') return this.inspectLink(id);
     if (kind === 'tram') return this.trams?.inspect(id) ?? null;
     if (kind === 'ped') return this.peds?.inspect(id) ?? null;
     return this.inspect(id);

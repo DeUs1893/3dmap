@@ -1043,6 +1043,16 @@ body.touring #tour-hint {
   text-align: right;
 }
 
+.ins-actions button.hidden {
+  display: none;
+}
+
+.ins-actions #ins-close.on {
+  background: rgba(196, 120, 255, 0.22);
+  color: #ecd6ff;
+  border-color: rgba(196, 120, 255, 0.5);
+}
+
 .sim-hint {
   margin-top: 8px;
   font-size: 10.5px;

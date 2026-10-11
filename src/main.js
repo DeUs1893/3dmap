@@ -772,7 +772,17 @@ async function boot() {
       $('ins-follow').classList.remove('on');
       return;
     }
-    $('ins-kind').textContent = info.kind === 'car' ? (info.type === 'Bus' ? 'Linienbus' : 'Fahrzeug') : info.kind === 'tram' ? 'Straßenbahn' : 'Passant';
+    const isLink = info.kind === 'link';
+    $('ins-kind').textContent = isLink
+      ? 'Straßenabschnitt'
+      : info.kind === 'car' ? (info.type === 'Bus' ? 'Linienbus' : 'Fahrzeug') : info.kind === 'tram' ? 'Straßenbahn' : 'Passant';
+    $('ins-follow').classList.toggle('hidden', isLink);
+    $('ins-close').classList.toggle('hidden', !isLink);
+    if (isLink) {
+      $('ins-close').querySelector('span').textContent = info.closed ? 'Sperrung aufheben' : 'Für Autos sperren';
+      $('ins-close').classList.toggle('on', info.closed);
+      closeTarget = info;
+    }
     $('ins-title').textContent = info.title ?? info.type;
     $('ins-status').textContent = info.status;
     const rows = info.rows ?? [
@@ -788,6 +798,40 @@ async function boot() {
     routeLine.set(info.route);
   }
   setInterval(refreshInspect, 1000);
+
+  // road closures (tool mode): the inspector card of a street segment
+  let closeTarget = null;
+  const closedLinks = new Set();
+  $('ins-close').addEventListener('click', () => {
+    if (!closeTarget) return;
+    const on = !closeTarget.closed;
+    sim.setClosure(closeTarget.link, on);
+    if (on) closedLinks.add(closeTarget.link);
+    else closedLinks.delete(closeTarget.link);
+    trafficMap.setClosedLinks(closedLinks);
+    setTimeout(refreshInspect, 250);
+  });
+  /** where a view ray meets the terrain (ray march + bisection on the heightfield) */
+  function groundHit(ray) {
+    const o = ray.origin;
+    const d = ray.direction;
+    const above = (t) => o.y + d.y * t - groundY(o.x + d.x * t, o.z + d.z * t);
+    let prev = 0;
+    for (let t = 4; t < 8000; t += Math.max(4, t * 0.02)) {
+      if (above(t) < 0) {
+        let lo = prev;
+        let hi = t;
+        for (let k = 0; k < 24; k++) {
+          const mid = (lo + hi) / 2;
+          if (above(mid) < 0) hi = mid;
+          else lo = mid;
+        }
+        return { x: o.x + d.x * hi, z: o.z + d.z * hi, t: hi };
+      }
+      prev = t;
+    }
+    return null;
+  }
 
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
@@ -809,6 +853,12 @@ async function boot() {
       tramHit && { ...tramHit, kind: 'tram' },
       pedHit && { ...pedHit, kind: 'ped' },
     ].filter(Boolean);
+    if (!cands.length && trafficOn) {
+      // traffic map: pick the street segment under the cursor
+      const g = groundHit(raycaster.ray);
+      const dl = g ? trafficMap.pickAt(g.x, g.z, Math.max(8, g.t * 0.012)) : -1;
+      if (dl >= 0) cands.push({ kind: 'link', id: dl, distance: g.t });
+    }
     if (!cands.length) return;
     cands.sort((a, b) => a.distance - b.distance);
     const hit = cands[0];

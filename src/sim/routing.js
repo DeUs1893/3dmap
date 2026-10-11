@@ -55,7 +55,9 @@ class MinHeap {
 const TURN_PENALTY = { S: 1, R: 4, L: 8, U: 30 };
 const RANK_FACTOR = [0.85, 0.9, 1.0, 1.25, 1.6, 2.6, 4];
 
-export function buildRouting(net, destinations, rand) {
+/** closed (optional): Uint8Array per dirlink — no route passes through a
+ *  closed dirlink, but vehicles still on one get a way out of it */
+export function buildRouting(net, destinations, rand, closed = null) {
   const D = net.dirlinks.length;
   const into = Array.from({ length: D }, () => []); // movements entering each dirlink
   net.movements.forEach((m, mi) => into[m.out].push(mi));
@@ -87,6 +89,7 @@ export function buildRouting(net, destinations, rand) {
       isTarget.fill(0);
       const heap = new MinHeap();
       for (const t of dest.dls) {
+        if (closed && closed[t]) continue;
         dist[t] = 0;
         isTarget[t] = 1;
         next[t] = -2;
@@ -94,6 +97,7 @@ export function buildRouting(net, destinations, rand) {
       }
       while (heap.size) {
         const d = heap.pop();
+        if (closed && closed[d]) continue; // reachable from here, but not through
         const base = dist[d] + (isTarget[d] ? trav[d] * 0.5 : trav[d]);
         for (const mi of into[d]) {
           const m = net.movements[mi];
