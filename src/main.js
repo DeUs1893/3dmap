@@ -41,6 +41,12 @@ import { createTiltShiftPass } from './tiltshift.js';
 import { Minimap, cameraAzimuthDeg, faceNorth } from './minimap.js';
 import { Ambience } from './audio.js';
 import { AdaptiveResolution } from './quality.js';
+import { Forest } from './trees.js';
+import { StaticObstacles, clearLampsOffRoads, buildStreetFurniture, buildParkedCars } from './streetfurniture.js';
+import { DriveWorld } from './drive/world.js';
+import { PlayerCar, CAR_LEN, CAR_WID } from './drive/player.js';
+import { CarAudio, gearFor } from './drive/caraudio.js';
+import { Jobs } from './drive/jobs.js';
 
 // rotating trivia while the city loads
 const LOADER_FACTS = [
@@ -189,6 +195,12 @@ async function boot() {
   setProgress(0.04);
   // Blender-built models load in parallel with the geodata
   const texPromise = loadSurfaceTextures(import.meta.env.BASE_URL ?? './');
+  const streetModelsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/street.glb`).catch(() => null);
+  const playerModelPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/player.glb`).catch(() => null);
+  const treeModelsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/trees.glb`).catch((e) => {
+    console.warn('[trees] Baummodelle nicht geladen — einfache Bäume', e);
+    return null;
+  });
   const assetsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/assets.glb`).catch((e) => {
     console.warn('[assets] Modelle nicht geladen — prozedurale Fallbacks', e);
     return null;
@@ -237,7 +249,6 @@ async function boot() {
   setStatus('Pflanze Bäume …');
   const greenery = buildGreenery(data.greens, surfaceTex);
   scene.add(greenery.mesh);
-  if (greenery.trees) scene.add(greenery.trees);
   setProgress(0.72);
   await new Promise((r) => requestAnimationFrame(r));
 
@@ -264,16 +275,6 @@ async function boot() {
   // ---------- lights & atmosphere ----------
   const glowTex = makeGlowTexture();
   const assets = await assetsPromise;
-  // street lighting: real OSM lamp positions + gaps filled, light pools baked
-  // into a top-down light map that ground, roads and lower facades sample
-  const lampSpots = placeLamps(data, groundY);
-  const lamps = buildLampMeshes(scene, lampSpots, assets, glowTex, clampPointSize);
-  bakeLightMap(lampSpots, isMobile ? 2048 : 4096);
-  receiveLampLight(terrainMesh.material);
-  receiveLampLight(roadMesh.material);
-  receiveLampLight(greenery.mesh.material);
-  if (buildingMaterial) receiveLampLight(buildingMaterial, 'facade');
-  console.info(`[lamps] ${lampSpots.length} Laternen (${lampSpots.filter((l) => l.osm).length} aus OSM)`);
   // living city: a microscopic traffic simulation on the real lane network
   // (worker thread), plus pedestrians on the footway graph
   setStatus('Belebe die Stadt: Spurnetz, Ampeln, Routen …');
@@ -294,6 +295,84 @@ async function boot() {
     `[sim] ${roadNet.dirlinks.length} Fahrstreifen-Abschnitte, ${roadNet.connectors.length} Abbiegepfade, ` +
       `${roadNet.signals.length} Ampelsteuerungen, ${roadNet.gates.length} Stadtein-/ausfahrten`
   );
+  // ---------- trees: surveyed OSM positions + scattered park and forest trees ----------
+  const blockedAt = buildCollisionIndex(data.buildings);
+  const driveWorld = new DriveWorld(data.roads, roadNet, water.mask);
+  const treeModels = await treeModelsPromise;
+  let forest = null;
+  let simpleTrees = null;
+  if (treeModels && treeModels.tree_round && !isMobile) {
+    const spots = [];
+    const taken = new Set();
+    const free = (x, z, margin) => {
+      if (blockedAt(x, z) || water.mask(x, z) != null) return false;
+      const l = driveWorld.nearestLane(x, z, 14);
+      return !l || l.dist > l.halfWidth + margin;
+    };
+    const cellKey = (x, z) => Math.round(x / 3) * 8192 + Math.round(z / 3);
+    for (const p of data.points) {
+      if (p.tags.natural !== 'tree') continue;
+      const q = project(p.lon, p.lat);
+      if (q.x < bounds.minX || q.x > bounds.maxX || q.z < bounds.minZ || q.z > bounds.maxZ) continue;
+      if (!free(q.x, q.z, 0.2)) continue;
+      const h = (p.id % 1000) / 1000;
+      const kind = p.tags.leaf_type === 'needleleaved' ? 3 : h < 0.55 ? 0 : h < 0.8 ? 1 : 2;
+      taken.add(cellKey(q.x, q.z));
+      spots.push({ x: q.x, y: groundY(q.x, q.z), z: q.z, kind, scale: 0.62 + ((p.id % 97) / 97) * 0.4 });
+    }
+    const surveyed = spots.length;
+    for (const s of greenery.treeSpots) {
+      if (taken.has(cellKey(s.x, s.z)) || !free(s.x, s.z, 2)) continue;
+      const h = Math.random();
+      const kind = s.land === 'forest' ? (h < 0.3 ? 3 : h < 0.75 ? 1 : 0) : s.land === 'cemetery' ? (h < 0.35 ? 3 : 0) : h < 0.5 ? 0 : h < 0.75 ? 2 : 1;
+      const scale = s.small ? 0.28 + Math.random() * 0.12 : (s.land === 'forest' ? 0.75 : 0.6) + Math.random() * 0.5;
+      spots.push({ x: s.x, y: groundY(s.x, s.z), z: s.z, kind: s.small ? 0 : kind, scale });
+    }
+    forest = new Forest(scene, treeModels, spots);
+    forest.update(camera.position);
+    console.info(`[trees] ${spots.length} Bäume (${surveyed} aus OSM)`);
+  } else {
+    simpleTrees = greenery.buildSimpleTrees();
+    if (simpleTrees) scene.add(simpleTrees);
+  }
+  // street lighting: real OSM lamp positions + gaps filled, light pools baked
+  // into a top-down light map that ground, roads and lower facades sample
+  const lampSpots = placeLamps(data, groundY);
+  const obstacles = new StaticObstacles();
+  const lampsMoved = clearLampsOffRoads(lampSpots, driveWorld, obstacles);
+  const lamps = buildLampMeshes(scene, lampSpots, assets, glowTex, clampPointSize);
+  bakeLightMap(lampSpots, isMobile ? 2048 : 4096);
+  receiveLampLight(terrainMesh.material);
+  receiveLampLight(roadMesh.material);
+  receiveLampLight(greenery.mesh.material);
+  if (buildingMaterial) receiveLampLight(buildingMaterial, 'facade');
+  console.info(`[lamps] ${lampSpots.length} Laternen (${lampSpots.filter((l) => l.osm).length} aus OSM, ${lampsMoved} von der Fahrbahn gerückt)`);
+  // ---------- street furniture and parked cars ----------
+  const streetModels = await streetModelsPromise;
+  if (streetModels) {
+    const furnMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.15 });
+    const f = buildStreetFurniture(scene, streetModels, data, roadNet, driveWorld, blockedAt, obstacles, furnMat);
+    console.info(`[street] ${f.giveWay} Vorfahrt-gewähren-, ${f.stop} Stoppschilder, ${f.shelters} Bushäuschen`);
+  }
+  let parked = null;
+  const buildParked = (vehicleMaterial) => {
+    if (!assets?.car_hatch_lod1 || isMobile) return;
+    parked = buildParkedCars(
+      scene,
+      [
+        { geo: assets.car_hatch_lod1, len: 4.2, width: 1.78 },
+        { geo: assets.car_sedan_lod1, len: 4.7, width: 1.82 },
+        { geo: assets.car_suv_lod1, len: 4.55, width: 1.88 },
+        { geo: assets.van_lod1, len: 5.3, width: 2.0 },
+      ],
+      vehicleMaterial,
+      data.greens,
+      driveWorld,
+      blockedAt,
+      obstacles
+    );
+    console.info(`[street] ${parked.count} geparkte Autos auf den Parkplätzen`);
+  };
   const tramNet = buildTramNetwork(data, groundY, roadNet);
   console.info(`[sim] ${tramNet.services.length} Straßenbahn-Linienwege, ${tramNet.stops.length} Haltestellen`);
   const pedNet = buildPedNetwork(data, groundY, roadNet, tramNet);
@@ -309,6 +388,7 @@ async function boot() {
   const tramView = new TramView(scene, tramNet.services, 80, assets);
   const pedView = new PedView(scene, Math.round(peakPeds * 1.4));
   const vehicles = new VehicleView(scene, Math.round(peakVehicles * 1.6), assets);
+  buildParked(vehicles.material);
   const vehicleGlow = new VehicleGlow(scene, glowTex, clampPointSize, Math.round(peakVehicles * 1.6));
   const signalView = new SignalView(scene, roadNet, assets);
   // the route is a navigation overlay drawn after post-processing (GTAO would
@@ -348,7 +428,7 @@ async function boot() {
 
   // ---------- camera rig ----------
   const rig = new CameraRig(camera, renderer.domElement, bounds);
-  rig.isBlocked = buildCollisionIndex(data.buildings);
+  rig.isBlocked = blockedAt;
   rig.onModeChange = (mode) => {
     $('help-orbit').classList.toggle('hidden', mode !== 'orbit');
     $('help-fly').classList.toggle('hidden', mode !== 'fly');
@@ -993,6 +1073,258 @@ async function boot() {
   // test hooks for the simulation
   window.__sim = { client: sim, vehicles, trams: tramView, peds: pedView, tramNet, pedNet, busNet, net: roadNet, traffic: (on) => setTraffic(on), inspect: (id, kind = 'car') => { inspected = { kind, id }; inspectCard.classList.remove('hidden'); refreshInspect(); }, follow: (on) => { following = on; followPos = null; } };
 
+  // ---------- drive mode: your own car in the living city ----------
+  // own model with separate wheels if built (tools/blender/build_assets.py --only player_body,player_wheel)
+  const playerModel = await playerModelPromise;
+  const ownCar = !!(playerModel?.player_body && playerModel?.player_wheel);
+  const player = new PlayerCar(
+    scene,
+    ownCar ? playerModel.player_body : vehicles.meshes[vehicles.models ? 1 : 0].geometry,
+    vehicles.material,
+    driveWorld,
+    (x, z) => rig.isBlocked(x, z) && !driveWorld.inPassage(x, z),
+    ownCar ? playerModel.player_wheel : null
+  );
+  const builtUp = builtUpField(data.buildings);
+  player.meadow = (x, z) => builtUp(x, z) < 0.08;
+  const carAudio = new CarAudio();
+  const jobs = new Jobs(
+    scene,
+    LANDMARKS.map((lm) => {
+      const p = project(lm.lon, lm.lat);
+      const l = driveWorld.nearestLane(p.x, p.z, 260);
+      return l && { name: lm.name, x: l.x, y: l.y, z: l.z };
+    }).filter(Boolean)
+  );
+  const fmtEuro = (n) => `${n.toLocaleString('de-DE')} €`;
+  const fmtClock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  let toastTimer = 0;
+  const toast = (html, ms = 3200) => {
+    const el = $('drive-toast');
+    el.innerHTML = html;
+    el.classList.remove('hidden', 'fade');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.classList.add('fade');
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 450);
+    }, ms);
+  };
+  jobs.onDone = ({ name, pay, bonus }) => {
+    carAudio.chime();
+    toast(`Abgeliefert: ${name} · <b>+${fmtEuro(pay)}</b>${bonus ? ' (inkl. Tempo-Bonus)' : ''}`);
+  };
+  let lastCrash = 0;
+  player.onCrash = (impact) => {
+    const now = performance.now();
+    if (now - lastCrash < 220) return;
+    lastCrash = now;
+    carAudio.crash(impact);
+    player.shake = Math.min(1, impact / 9);
+  };
+  const placeCarNear = (x, z, radius = 400) => {
+    const l = driveWorld.nearestLane(x, z, radius);
+    if (!l) return false;
+    player.place(l.x, l.z, l.yaw);
+    return true;
+  };
+  player.onSplash = (sunk) => {
+    if (!sunk) return carAudio.splash();
+    placeCarNear(player.pos.x, player.pos.z, 900);
+    if (rig.mode === 'drive') toast('Der Main ist kein Parkplatz — zurück auf die Straße.');
+  };
+
+  const enterDrive = (ref) => {
+    if (tour.active) tour.stop();
+    const far = !player.exists || Math.hypot(player.pos.x - ref.x, player.pos.z - ref.z) > 45;
+    if (far && !placeCarNear(ref.x, ref.z)) {
+      showHint('Hier ist keine Straße in der Nähe — erst in die Stadt schwenken.');
+      return;
+    }
+    closeInspect();
+    if (sim.paused || sim.timeScale !== 1) setSpeed(1);
+    carAudio.start();
+    player.camSnap = true;
+    player.camYaw = player.yaw;
+    rig.setMode('drive');
+  };
+  const exitCar = () => {
+    const p = player.pos;
+    const fx = Math.sin(player.yaw);
+    const fz = Math.cos(player.yaw);
+    // driver's door first, the other side if a wall is in the way
+    let x = p.x;
+    let z = p.z;
+    for (const side of [1, -1]) {
+      x = p.x + fz * 2.1 * side;
+      z = p.z - fx * 2.1 * side;
+      if (!rig.isBlocked(x, z)) break;
+    }
+    const y = driveWorld.surfaceY(x, z, p.y) + 1.3;
+    camera.position.set(x, y, z);
+    camera.lookAt(x + fx * 10, y, z + fz * 10);
+    rig.setMode('walk');
+  };
+  const prevModeChange = rig.onModeChange;
+  rig.onModeChange = (mode) => {
+    prevModeChange(mode);
+    const driving = mode === 'drive';
+    $('hud').classList.toggle('driving', driving);
+    $('help-drive').classList.toggle('hidden', !driving);
+    $('drive-hud').classList.toggle('hidden', !driving);
+    $('drive-btn').classList.toggle('on', driving);
+    if (!driving) {
+      $('drive-job').classList.add('hidden');
+      carAudio.horn(false);
+    }
+    jobs.setVisible(driving);
+  };
+  if (isMobile) $('drive-btn').classList.add('hidden'); // needs a keyboard or gamepad
+  $('drive-btn').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    if (rig.mode === 'drive') rig.setMode('orbit');
+    else enterDrive(rig.mode === 'orbit' ? rig.orbit.target : camera.position);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (/INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    const driving = rig.mode === 'drive';
+    if (driving && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault();
+    if (e.repeat) return;
+    if (e.code === 'KeyE') {
+      if (driving) exitCar();
+      else if (rig.mode === 'orbit' && !rig.flight) enterDrive(rig.orbit.target);
+      else if (rig.mode === 'walk') enterDrive(camera.position);
+    } else if (driving) {
+      if (e.code === 'KeyC') player.nextCamera();
+      else if (e.code === 'KeyR') placeCarNear(player.pos.x, player.pos.z, 900);
+      else if (e.code === 'KeyH') carAudio.horn(true);
+      else if (e.code === 'KeyM') {
+        carAudio.setMuted(!carAudio.muted);
+        toast(carAudio.muted ? 'Ton aus' : 'Ton an', 1200);
+      } else if (e.code === 'Escape') rig.setMode('orbit');
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'KeyH') carAudio.horn(false);
+  });
+  renderer.domElement.addEventListener('pointermove', (e) => {
+    if (rig.mode === 'drive' && e.buttons) player.look(e.movementX, e.movementY);
+  });
+
+  const PARKED = { throttle: 0, brake: 0, steer: 0, handbrake: true };
+  const driveInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+  const readDriveInput = () => {
+    const K = rig.keys;
+    const on = (a, b) => (K.has(a) || K.has(b) ? 1 : 0);
+    driveInput.throttle = on('KeyW', 'ArrowUp');
+    driveInput.brake = on('KeyS', 'ArrowDown');
+    driveInput.steer = on('KeyA', 'ArrowLeft') - on('KeyD', 'ArrowRight');
+    driveInput.handbrake = K.has('Space');
+    // gamepad: left stick steers, triggers accelerate and brake, A = handbrake
+    const pad = navigator.getGamepads?.().find((g) => g && g.connected && g.mapping === 'standard');
+    if (pad) {
+      const sx = pad.axes[0] ?? 0;
+      if (Math.abs(sx) > 0.12) driveInput.steer = -Math.sign(sx) * Math.min(1, (Math.abs(sx) - 0.12) / 0.8);
+      driveInput.throttle = Math.max(driveInput.throttle, pad.buttons[7]?.value ?? 0);
+      driveInput.brake = Math.max(driveInput.brake, pad.buttons[6]?.value ?? 0);
+      if (pad.buttons[0]?.pressed) driveInput.handbrake = true;
+    }
+    return driveInput;
+  };
+  const carObstacles = [];
+  const hudCache = {};
+  const setText = (id, v) => {
+    if (hudCache[id] === v) return;
+    hudCache[id] = v;
+    $(id).textContent = v;
+  };
+  let playerSync = 0;
+  function driveTick(dt) {
+    if (!player.exists) return;
+    const driving = rig.mode === 'drive';
+    // traffic around the car as capsules (cars from the last frame, tram sections)
+    carObstacles.length = 0;
+    if (driving || player.speed > 0.2) {
+      const px = player.pos.x;
+      const pz = player.pos.z;
+      for (const o of vehicles.byId.values()) {
+        if (Math.abs(o.x - px) > 30 || Math.abs(o.z - pz) > 30) continue;
+        const T = o.type === 3 ? [12, 2.55] : o.type === 2 ? [9, 2.45] : o.type === 1 ? [5.4, 2] : [4.5, 1.8];
+        carObstacles.push({ x: o.x, z: o.z, yaw: o.yaw, hl: (T[0] - T[1]) / 2, r: T[1] / 2 });
+      }
+      const tr = sim.frame?.trams;
+      if (tr) {
+        for (let i = 0; i < tr.count; i++) {
+          for (let part = 0; part < 3; part++) {
+            const o = i * 21 + part * 6;
+            if (Math.abs(tr.buf[o] - px) > 40 || Math.abs(tr.buf[o + 2] - pz) > 40) continue;
+            carObstacles.push({ x: tr.buf[o], z: tr.buf[o + 2], yaw: tr.buf[o + 3], hl: 4.4, r: 1.25 });
+          }
+        }
+      }
+    }
+    if (driving || player.speed > 0.2) {
+      forest?.trunksNear(player.pos.x, player.pos.z, carObstacles);
+      obstacles.near(player.pos.x, player.pos.z, carObstacles);
+    }
+    const wx = weather.current;
+    const grip = Math.max(0.42, 1 - 0.28 * Math.min(1, wx.wetness) - 0.5 * Math.min(1, wx.snow));
+    player.update(dt, driving ? readDriveInput() : PARKED, carObstacles, grip);
+    player.setNight(lightUniforms.uNight.value);
+    // the traffic sees the car (moving or parked)
+    if (playerSync++ % 2 === 0) {
+      sim.setPlayer({ x: player.pos.x, z: player.pos.z, yaw: player.yaw, v: player.vl, len: CAR_LEN, width: CAR_WID });
+    }
+    carAudio.update(dt, {
+      active: driving,
+      speed: player.speed,
+      vl: player.vl,
+      throttle: driving ? driveInput.throttle : 0,
+      slip: player.slip,
+      airborne: player.airborne > 0,
+    });
+    minimap.markers = [];
+    if (!driving) {
+      minimap.markers.push({ x: player.pos.x, z: player.pos.z, color: '#e8563a' });
+      return;
+    }
+    player.updateCamera(dt, camera);
+    rig.orbit.target.copy(player.pos);
+
+    // ---- HUD ----
+    const kmh = Math.round(player.speed * 3.6);
+    setText('drive-speed', String(kmh));
+    setText('drive-gear', player.vl < -0.4 ? 'R' : kmh < 1 ? 'N' : String(gearFor(player.vl)));
+    const near = player.near;
+    const limit = near ? Math.round((near.speed * 3.6) / 10) * 10 : 0;
+    if (near) {
+      setText('drive-street-name', near.name ?? 'Straße ohne Namen');
+      setText('drive-limit', String(limit));
+    }
+    const over = !!near && kmh > limit + 6;
+    if (hudCache.over !== over) {
+      hudCache.over = over;
+      $('drive-limit').classList.toggle('over', over);
+      $('speedo-fill').classList.toggle('over', over);
+    }
+    $('speedo-fill').style.strokeDashoffset = String(100 - Math.min(100, kmh / 1.8));
+    setText('drive-cash', `${fmtEuro(jobs.cash)} · ${jobs.done} ${jobs.done === 1 ? 'Fahrt' : 'Fahrten'}`);
+    const job = jobs.update(dt, player, clock.elapsedTime);
+    if (hudCache.job !== !!job) {
+      hudCache.job = !!job;
+      $('drive-job').classList.toggle('hidden', !job);
+    }
+    if (job) {
+      setText('job-name', job.name);
+      setText('job-pay', fmtEuro(job.pay));
+      setText('job-dist', job.dist >= 1000 ? `${(job.dist / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} km` : `${Math.round(job.dist / 10) * 10} m`);
+      const left = job.par - job.time;
+      setText('job-time', left > 0 ? `Bonus noch ${fmtClock(left)}` : `unterwegs ${fmtClock(job.time)}`);
+      $('job-arrow').style.transform = `rotate(${(-job.bearing).toFixed(2)}rad)`;
+      minimap.markers.push({ x: jobs.job.spot.x, z: jobs.job.spot.z, color: '#ffb46b', ring: true });
+    }
+  }
+  window.__drive = { player, world: driveWorld, jobs, enter: enterDrive, exit: exitCar, input: driveInput, audio: carAudio };
+
   // ---------- loop ----------
   renderer.domElement.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
@@ -1018,6 +1350,7 @@ async function boot() {
     const dt = Math.min(clock.getDelta(), 0.1);
     frame++;
     rig.update(dt);
+    driveTick(dt);
     tour.update(dt);
     atmosphere.track(rig.orbit.target);
     atmosphere.updateEnvironment();
@@ -1044,6 +1377,8 @@ async function boot() {
     lightUniforms.uBlink.value = performance.now() % 760 < 400 ? 1 : 0;
     followTick();
     treeUniforms.uTime.value = clock.elapsedTime;
+    forest?.update(camera.position);
+    parked?.update(camera.position);
     bells.update();
     waterUniforms.u_time.value += dt;
 
@@ -1078,7 +1413,7 @@ async function boot() {
       for (const { obj, el } of labelObjects) {
         const d = tmpV.copy(obj.position).distanceTo(camera.position);
         // on foot, distant labels would stack mid-screen — fade them early
-        const range = rig.mode === 'walk' ? 420 : 2200;
+        const range = rig.mode === 'walk' || rig.mode === 'drive' ? 420 : 2200;
         const o = THREE.MathUtils.clamp(1.6 - d / range, 0, 1);
         el.style.opacity = o.toFixed(2);
         el.style.pointerEvents = o > 0.08 ? 'auto' : 'none';

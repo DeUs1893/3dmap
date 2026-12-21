@@ -1358,3 +1358,239 @@ body.touring #tour-hint {
     bottom: 170px;
   }
 }
+
+/* ---------- Drive mode ---------- */
+#hud.driving #sim-card,
+#hud.driving .hud-landmarks,
+#hud.driving .hud-search,
+#hud.driving #inspect-card,
+#hud.driving #wiki-card {
+  display: none;
+}
+
+#drive-hud {
+  right: 16px;
+  bottom: 212px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.drive-street {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px 8px 8px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: 99px;
+  backdrop-filter: blur(14px);
+  max-width: 300px;
+}
+
+.drive-street b {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+.drive-street small {
+  display: block;
+  font-size: 11px;
+  color: #9aa3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+#drive-limit {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #f4f4f1;
+  border: 4px solid #c8281e;
+  color: #15171c;
+  font-size: 12px;
+  font-weight: 700;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+#drive-limit.over {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 4px rgba(224, 71, 59, 0.35);
+}
+
+.drive-speedo {
+  position: relative;
+  width: 150px;
+  height: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 45%, rgba(14, 18, 30, 0.72), rgba(14, 18, 30, 0.5));
+  border: 1px solid var(--glass-border);
+  border-radius: 50%;
+  backdrop-filter: blur(14px);
+}
+
+.drive-speedo svg {
+  position: absolute;
+  inset: 8px;
+}
+
+.drive-speedo path {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.speedo-track {
+  stroke: rgba(255, 255, 255, 0.1);
+}
+
+.speedo-fill {
+  stroke: var(--accent);
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+}
+
+.speedo-fill.over {
+  stroke: #e0473b;
+}
+
+.drive-speedo b {
+  font-size: 44px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.drive-speedo span {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #9aa3b8;
+}
+
+.drive-speedo em {
+  position: absolute;
+  bottom: 16px;
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+#drive-job {
+  top: 84px;
+  left: 26px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 250px;
+  max-width: 340px;
+  padding: 12px 18px 12px 14px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  backdrop-filter: blur(14px);
+  pointer-events: none;
+}
+
+#job-arrow {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(255, 180, 107, 0.14);
+  color: var(--accent);
+}
+
+#job-arrow svg {
+  width: 24px;
+  height: 24px;
+}
+
+.job-kind {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #9aa3b8;
+}
+
+.job-kind b {
+  color: var(--accent);
+}
+
+#drive-job h2 {
+  margin: 2px 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.job-meta {
+  font-size: 12px;
+  color: #c6cddd;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-meta .late {
+  color: #9aa3b8;
+}
+
+#drive-toast {
+  top: 22%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 24px;
+  background: rgba(14, 18, 30, 0.78);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  backdrop-filter: blur(14px);
+  font-size: 15px;
+  color: var(--ink);
+  text-align: center;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+}
+
+#drive-toast b {
+  color: var(--accent);
+}
+
+#drive-toast.fade {
+  opacity: 0;
+}
+
+@media (max-width: 900px) {
+  #drive-hud {
+    bottom: 150px;
+    right: 10px;
+  }
+  .drive-speedo {
+    width: 112px;
+    height: 112px;
+  }
+  .drive-speedo b {
+    font-size: 32px;
+  }
+  #drive-job {
+    top: 70px;
+    left: 10px;
+    min-width: 0;
+  }
+}

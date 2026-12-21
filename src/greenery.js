@@ -119,7 +119,7 @@ export function buildGreenery(greens, tex = null) {
       const x = minX + Math.random() * (maxX - minX);
       const z = minZ + Math.random() * (maxZ - minZ);
       if (!pointInRing(x, z, ring)) continue;
-      treeSpots.push({ x, z, small: g.kind === 'vineyard' });
+      treeSpots.push({ x, z, small: g.kind === 'vineyard', land: g.kind });
       want--;
       treeBudget--;
     }
@@ -144,7 +144,8 @@ export function buildGreenery(greens, tex = null) {
   mesh.receiveShadow = true;
   mesh.name = 'greenery';
 
-  return { mesh, trees: buildTrees(treeSpots) };
+  // the caller decides: Blender tree models (trees.js) or the simple fallback
+  return { mesh, treeSpots, buildSimpleTrees: () => buildTrees(treeSpots) };
 }
 
 export const treeUniforms = { uTime: { value: 0 } };

@@ -57,6 +57,23 @@ class Builder {
    * (px, pz) the unit direction from the curb edge outward, plus u (meters)
    */
   band(samples, width) {
+    // close both ends: a band that stops at a side street shows its cross-section
+    for (const [s, sgn] of [[samples[0], -1], [samples[samples.length - 1], 1]]) {
+      const o = samples.length > 1 ? (sgn < 0 ? samples[1] : samples[samples.length - 2]) : s;
+      let nx = s.x - o.x;
+      let nz = s.z - o.z;
+      const nl = Math.hypot(nx, nz) || 1;
+      nx /= nl;
+      nz /= nl;
+      const top = s.y + CURB_H;
+      const ox = s.x + s.px * width;
+      const oz = s.z + s.pz * width;
+      const a = this.vert(s.x, s.y - 0.05, s.z, nx, 0, nz, s.u, -0.2, 1);
+      const b = this.vert(s.x, top, s.z, nx, 0, nz, s.u, 0, 1);
+      const c = this.vert(ox, top, oz, nx, 0, nz, s.u, 0, 1);
+      const d = this.vert(ox, top - SKIRT, oz, nx, 0, nz, s.u, -0.2, 1);
+      this.idx.push(a, b, c, a, c, d, a, c, b, a, d, c);
+    }
     let prev = null;
     for (const s of samples) {
       const ix = s.x;

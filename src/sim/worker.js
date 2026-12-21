@@ -80,6 +80,8 @@ onmessage = (e) => {
     } else if (msg.type === 'setClock') {
       sim.setClock(msg.minutes);
       frame();
+    } else if (msg.type === 'player') {
+      sim.setPlayer(msg.p);
     } else if (msg.type === 'inspect') {
       postMessage({ type: 'inspect', req: msg.req, info: sim.inspectAny(msg.kind, msg.id) });
     } else if (msg.type === 'config') {

@@ -79,6 +79,11 @@ export class SimClient {
     this.worker.postMessage({ type: 'config', peakVehicles, peakPeds });
   }
 
+  /** the player's car (drive mode) as an obstacle for the traffic: { x, z, yaw, v, len, width } | null */
+  setPlayer(p) {
+    this.worker.postMessage({ type: 'player', p });
+  }
+
   inspect(kind, id) {
     const req = ++this.req;
     return new Promise((resolve) => {

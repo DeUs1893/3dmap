@@ -88,9 +88,15 @@ export const buildingUniforms = {
   u_windowGlow: { value: 1.05 },
   u_litRatio: { value: 0.45 },
   u_floodGlow: { value: 0.3 },
+  u_skyRefl: { value: new THREE.Color(0.5, 0.6, 0.75) }, // what the window panes mirror (sky.js)
 };
 
-export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
+/**
+ * @param groundAttr the geometry carries aGnd (street level under each vertex):
+ *                   the plinth then follows the sloping ground instead of the
+ *                   building's level base
+ */
+export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groundAttr = false) {
   const bays = tex?.bays ?? null;
   const roofTex = tex?.ground?.roof ?? null;
   const mat = new THREE.MeshStandardMaterial({
@@ -102,6 +108,10 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
   });
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, buildingUniforms);
+    if (groundAttr) {
+      shader.defines = shader.defines ?? {};
+      shader.defines.USE_GND = '';
+    }
     if (bays) {
       shader.defines = shader.defines ?? {};
       shader.defines.USE_BAYS = '';
@@ -122,6 +132,10 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
         attribute vec2 aWin;
         attribute vec4 aExtra;
         attribute float aStyle;
+        #ifdef USE_GND
+        attribute float aGnd;
+        varying float vGnd;
+        #endif
         varying vec2 vWin;
         flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
         flat varying float vStyle;
@@ -133,6 +147,9 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
         vWin = aWin;
         vExtra = aExtra;
         vStyle = aStyle;
+        #ifdef USE_GND
+        vGnd = aGnd;
+        #endif
         vWPos = (modelMatrix * vec4(position, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -142,6 +159,10 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
         uniform float u_windowGlow;
         uniform float u_litRatio;
         uniform float u_floodGlow;
+        uniform vec3 u_skyRefl;
+        #ifdef USE_GND
+        varying float vGnd;
+        #endif
         varying vec2 vWin;
         flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
         flat varying float vStyle;
@@ -208,6 +229,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
         vec3 wbFaceN = normalize(cross(dFdx(vWPos), dFdy(vWPos)));
         vec2 wbWinUv = vWin;
         float bayGlass = 0.0;
+        vec3 bayRefl = vec3(0.0);
         float bayOn = 0.0;
         vec4 bayNrm = vec4(0.5, 0.5, 0.5, 1.0);
         mat3 bayTbn = mat3(1.0);
@@ -266,9 +288,75 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
             bayNrm = textureGrad(uBayN, tuv, gx, gy);
             vec4 tm = textureGrad(uBayM, tuv, gx, gy);
             bayGlass = tm.g;
-            // plaster takes the building's color, frames/stone/glass/doors keep theirs
-            vec3 plaster = diffuseColor.rgb * ta.rgb * baseShade * 1.06;
+            // plaster takes the building's color, frames/stone/glass/doors keep theirs.
+            // Weathering: broad patches plus faint vertical runs, a little per building.
+            float patchy = 0.94 + 0.1 * winNoise(wbWinUv * vec2(0.22, 0.16), vExtra.x + 5.0);
+            float runs = 0.97 + 0.05 * winNoise(wbWinUv * vec2(2.3, 0.18), vExtra.x + 9.0);
+            vec3 plaster = diffuseColor.rgb * ta.rgb * baseShade * 1.06 * patchy * runs;
+            vec3 wallCol = diffuseColor.rgb;
             diffuseColor.rgb = mix(ta.rgb, plaster, tm.r);
+
+            // ---- what is behind the glass: curtains, blinds or a dark room ----
+            if (bayGlass > 0.3 && layer < 4.5) {
+              float hc = winHash(bayCell + 37.0, vExtra.x);
+              float hx = abs(tc.x - 0.5);
+              vec3 room = vec3(0.055, 0.06, 0.07) * (0.7 + 0.6 * tc.y);
+              float folds = 0.86 + 0.14 * sin(tc.x * 150.0 + hc * 40.0);
+              vec3 sheer = vec3(0.62, 0.61, 0.57) * folds;
+              vec3 inside = room;
+              if (hc < 0.3) inside = sheer;                                  // drawn sheer curtain
+              else if (hc < 0.52) inside = mix(room, sheer * 0.9, smoothstep(0.1, 0.13, hx)); // curtains at the sides
+              else if (hc < 0.64) inside = mix(room, vec3(0.5, 0.49, 0.46) * (0.9 + 0.1 * step(0.5, fract(tc.y * 46.0))), step(0.78 - fract(hc * 17.0) * 0.4, tc.y)); // blind half down
+              diffuseColor.rgb = mix(diffuseColor.rgb, inside, bayGlass);
+            }
+            // the panes mirror the sky, stronger at a glancing angle
+            {
+              float fres = pow(1.0 - clamp(dot(V, wbFaceN * sign(dot(V, wbFaceN))), 0.0, 1.0), 2.5);
+              float tilt = 0.9 + 0.2 * winHash(bayCell + 5.0, vExtra.x); // no two panes sit perfectly flush
+              bayRefl = u_skyRefl * (0.035 + 0.05 * tc.y + 0.55 * fres) * tilt * bayGlass;
+            }
+
+            // ---- masonry articulation the bay tiles do not carry ----
+            if (vExtra.w > 0.5) {
+              float y = vWin.y;
+              float eave = vExtra.w;
+              float stoneGrain = 0.92 + 0.12 * winNoise(wbWinUv * vec2(1.4, 3.0), vExtra.x + 3.0);
+              // plinth: a darker stone base with a lighter capping course
+              // (linear values: sandstone, grey render, pale ashlar)
+              vec3 plinthCol = (vStyle < 0.5 ? vec3(0.19, 0.145, 0.115) : (vStyle < 1.5 ? vec3(0.15, 0.15, 0.145) : vec3(0.24, 0.2, 0.155))) * stoneGrain;
+              // height above the street: the plinth steps along with a sloping street
+              #ifdef USE_GND
+              float hy = vWPos.y - vGnd - 0.14;
+              #else
+              float hy = y - 0.5;
+              #endif
+              float plinth = 1.0 - step(0.62, hy);
+              float joint = 1.0 - 0.18 * step(0.94, fract(wbWinUv.x / 1.35 + 0.5 * step(0.31, hy)));
+              float course = 1.0 - 0.18 * (step(0.3, hy) - step(0.325, hy));
+              float keepDoor = step(5.5, layer) * (1.0 - tm.r); // doors reach the ground
+              float plinthOn = plinth * (1.0 - keepDoor);
+              diffuseColor.rgb = mix(diffuseColor.rgb, plinthCol * joint * course, plinthOn);
+              // a window that would sit in the plinth is walled up
+              bayGlass *= 1.0 - plinthOn;
+              bayRefl *= 1.0 - plinthOn;
+              float cap = step(0.62, hy) - step(0.71, hy);
+              diffuseColor.rgb = mix(diffuseColor.rgb, plinthCol * 1.4, cap * (1.0 - keepDoor));
+              diffuseColor.rgb *= 1.0 - 0.22 * (step(0.71, hy) - step(0.76, hy)) * (1.0 - keepDoor); // its shadow
+
+              // string course above the ground floor (old town and palaces, most houses)
+              float hasBand = step(vStyle, 0.5) * step(fract(vExtra.x * 5.3), 0.75) + step(1.5, vStyle);
+              hasBand *= step(7.5, eave);
+              float band = (step(3.92, y) - step(4.12, y)) * hasBand;
+              vec3 trim = mix(wallCol * 1.18 + 0.02, vec3(0.42, 0.33, 0.25), step(0.6, fract(vExtra.x * 9.1)) * step(vStyle, 0.5));
+              diffuseColor.rgb = mix(diffuseColor.rgb, trim * stoneGrain, band);
+              diffuseColor.rgb *= 1.0 - 0.3 * (step(3.84, y) - step(3.92, y)) * hasBand;
+
+              // eaves cornice, its shadow, and the wall darkening up under the roof
+              float cor = step(eave - 0.42, y) * step(y, eave + 0.05);
+              diffuseColor.rgb = mix(diffuseColor.rgb, trim * stoneGrain * 1.03, cor * 0.95);
+              diffuseColor.rgb *= 1.0 - 0.34 * (step(eave - 0.56, y) - step(eave - 0.42, y));
+              diffuseColor.rgb *= 0.86 + 0.14 * (1.0 - smoothstep(eave - 2.2, eave - 0.56, y) * step(y, eave - 0.56));
+            }
             bayOn = 1.0;
           }
           #else
@@ -375,13 +463,14 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null) {
           flicker *= mix(1.0, 0.45 * shopGrad * shelf * goods, shop);
           #endif
           totalEmissiveRadiance += winCol * (pane * lit * isWall * flicker) * u_windowGlow;
+          totalEmissiveRadiance += bayRefl;
           float falloff = mix(0.4, exp(-max(vWin.y, 0.0) * 0.06), isWall);
           totalEmissiveRadiance += vec3(1.0, 0.74, 0.42) * vExtra.z * falloff * u_floodGlow;
         }`
       );
     mat.userData.shader = shader;
   };
-  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-v4`;
+  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}-v6`;
   return weatherize(mat, { snow: true, wet: true });
 }
 

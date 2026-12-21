@@ -104,6 +104,10 @@ export class Simulation {
     this.destOfDl = Array.from({ length: D }, () => []);
     this.dests.forEach((d, i) => d.dls.forEach((dl) => this.destOfDl[dl].push(i)));
     this.closed = new Uint8Array(D); // road closures (tool mode)
+    // the player's car (drive mode): track key → { sR, sF, v } — lanes are
+    // keyed dl * 16 + lane, turning paths -1 - connector
+    this.pObst = new Map();
+    this.pGrid = null;
     this.router = new Router(net, this.dests, this.rand, this.closed);
     this.routes = this.router.tables; // [variant][dest] → next movement per dirlink
     this.routeAcc = 0;
@@ -678,6 +682,90 @@ export class Simulation {
   }
 
   // -------------------------------------------------------------------------
+  // the player's car as an obstacle
+  // -------------------------------------------------------------------------
+  /**
+   * p = { x, z, yaw, v, len, width } | null. The car is projected onto every
+   * lane and turning path it overlaps; traffic on those tracks follows it like
+   * any other leader (or waits behind it while it stands in the way).
+   */
+  setPlayer(p) {
+    this.pObst.clear();
+    if (!p) return;
+    const net = this.net;
+    const CELL = 40;
+    if (!this.pGrid) {
+      const grid = (this.pGrid = new Map());
+      const add = (pl, id) => {
+        for (let i = 0; i < pl.x.length - 1; i++) {
+          const ax = Math.floor(Math.min(pl.x[i], pl.x[i + 1]) / CELL);
+          const bx = Math.floor(Math.max(pl.x[i], pl.x[i + 1]) / CELL);
+          const az = Math.floor(Math.min(pl.z[i], pl.z[i + 1]) / CELL);
+          const bz = Math.floor(Math.max(pl.z[i], pl.z[i + 1]) / CELL);
+          for (let cx = ax; cx <= bx; cx++) {
+            for (let cz = az; cz <= bz; cz++) {
+              const k = cx * 4096 + cz;
+              let list = grid.get(k);
+              if (!list) grid.set(k, (list = []));
+              list.push(id, i);
+            }
+          }
+        }
+      };
+      net.dirlinks.forEach((d, i) => add(d.pl, i));
+      net.connectors.forEach((c, i) => add(c.pl, -1 - i));
+    }
+    const fx = Math.sin(p.yaw);
+    const fz = Math.cos(p.yaw);
+    const best = new Map(); // track → closest projection
+    const cx0 = Math.floor(p.x / CELL);
+    const cz0 = Math.floor(p.z / CELL);
+    for (let cx = cx0 - 1; cx <= cx0 + 1; cx++) {
+      for (let cz = cz0 - 1; cz <= cz0 + 1; cz++) {
+        const list = this.pGrid.get(cx * 4096 + cz);
+        if (!list) continue;
+        for (let k = 0; k < list.length; k += 2) {
+          const id = list[k];
+          const i = list[k + 1];
+          const pl = id >= 0 ? net.dirlinks[id].pl : net.connectors[-1 - id].pl;
+          const dx = pl.x[i + 1] - pl.x[i];
+          const dz = pl.z[i + 1] - pl.z[i];
+          const l = Math.hypot(dx, dz);
+          if (l < 1e-4) continue;
+          const hx = dx / l;
+          const hz = dz / l;
+          const rx = p.x - pl.x[i];
+          const rz = p.z - pl.z[i];
+          const along = rx * hx + rz * hz;
+          if (along < -p.len || along > l + p.len) continue;
+          const lat = rx * -hz + rz * hx; // + = right of travel
+          const t = Math.min(l, Math.max(0, along));
+          const off = Math.hypot(rx - hx * t, rz - hz * t);
+          const cur = best.get(id);
+          if (cur && cur.off <= off) continue;
+          best.set(id, { off, s: pl.cum[i] + along, lat, cos: hx * fx + hz * fz });
+        }
+      }
+    }
+    for (const [id, b] of best) {
+      const ac = Math.abs(b.cos);
+      const as = Math.sqrt(Math.max(0, 1 - b.cos * b.cos));
+      const hl = (ac * p.len + as * p.width) / 2;
+      const hw = (as * p.len + ac * p.width) / 2;
+      const ob = { sR: b.s - hl, sF: b.s + hl, v: Math.max(0, p.v * b.cos) };
+      if (id < 0) {
+        if (Math.abs(b.lat) < hw + 1.1) this.pObst.set(id, ob);
+        continue;
+      }
+      const d = net.dirlinks[id];
+      if (ob.sF < d.sStart - 1 || ob.sR > d.sEnd + 1) continue;
+      for (let lane = 0; lane < d.lanes; lane++) {
+        if (Math.abs(b.lat - d.offs[lane]) < hw + 1.1) this.pObst.set(id * 16 + lane, ob);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // car-following
   // -------------------------------------------------------------------------
   idm(veh, v0, gap, dv) {
@@ -836,6 +924,14 @@ export class Simulation {
     }
     veh.ind = 0;
     let busHold = false; // a stop ahead on this link: no junction decision yet
+    const pObst = this.pObst;
+    if (pObst.size) {
+      // the player's car on our own track, unless it is already behind us
+      const po = pObst.get(onConn ? -1 - veh.conn : veh.dl * 16 + veh.lane);
+      if (po && (po.sR + po.sF) / 2 > veh.s - veh.len * 0.5) {
+        acc = Math.min(acc, this.idm(veh, v0, Math.max(0.1, po.sR - veh.s), veh.v - po.v));
+      }
+    }
 
     // ---- obstacles on our own lane ----
     if (!onConn) {
@@ -916,6 +1012,10 @@ export class Simulation {
           leaderSeen = true;
         }
       }
+      if (hop > 0 && pObst.size) {
+        const po = pObst.get(dl * 16 + lane);
+        if (po) acc = Math.min(acc, this.idm(veh, v0, Math.max(0.1, ahead + (po.sR - d.sStart)), veh.v - po.v));
+      }
       // speed limit drop ahead
       if (hop > 0 && veh.v > d.speed * veh.vf) {
         const need = ((d.speed * veh.vf) ** 2 - veh.v * veh.v) / (2 * Math.max(ahead, 1));
@@ -945,6 +1045,10 @@ export class Simulation {
       }
       if (ci < 0) break;
       const c = net.connectors[ci];
+      if (pObst.size) {
+        const po = pObst.get(-1 - ci);
+        if (po && (onConn || hop > 0 || po.sF > 0)) acc = Math.min(acc, this.idm(veh, v0, Math.max(0.1, toLine + po.sR), veh.v - po.v));
+      }
       // curve ahead
       if (veh.v > c.vmax) {
         const need = (c.vmax * c.vmax - veh.v * veh.v) / (2 * Math.max(toLine, 0.5));

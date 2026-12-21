@@ -275,10 +275,11 @@ console.log('ok clipping ring + path');
       ],
     },
   ]);
-  assert(greenery.trees, 'tree mesh missing (geometry merge failed?)');
-  assert(greenery.trees.geometry?.attributes?.position?.count > 0, 'tree geometry empty');
-  assert(greenery.trees.count > 50, `too few trees scattered: ${greenery.trees.count}`);
-  console.log(`ok trees: ${greenery.trees.count} instances, merged geometry valid`);
+  const trees = greenery.buildSimpleTrees();
+  assert(trees, 'tree mesh missing (geometry merge failed?)');
+  assert(trees.geometry?.attributes?.position?.count > 0, 'tree geometry empty');
+  assert(trees.count > 50, `too few trees scattered: ${trees.count}`);
+  console.log(`ok trees: ${trees.count} instances, merged geometry valid`);
 }
 
 // --- walk-mode collision: blocked inside footprints, free outside & in courtyards ---

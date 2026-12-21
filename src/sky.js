@@ -312,6 +312,8 @@ export class Atmosphere {
     buildingUniforms.u_windowGlow.value = v.windowGlow;
     buildingUniforms.u_litRatio.value = v.litRatio;
     buildingUniforms.u_floodGlow.value = v.floodGlow;
+    // window panes mirror the sky as it is right now (time of day, weather)
+    buildingUniforms.u_skyRefl.value.copy(v.horizon).lerp(v.zenith, 0.45);
 
     waterUniforms.u_sunDir.value.copy(skyDir);
     waterUniforms.u_sunColor.value.copy(v.lightColor).multiplyScalar(Math.max(v.sunGlow, 0.3));

@@ -19,6 +19,9 @@ from mathutils.bvhtree import BVHTree
 
 ARGS = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 OUT = ARGS[0] if ARGS else 'assets.glb'
+# optional: "--only name1,name2" builds just those assets (e.g. the player's car
+# into its own file: -- public/models/player.glb --only player_body,player_wheel)
+ONLY = set(ARGS[ARGS.index('--only') + 1].split(',')) if '--only' in ARGS else None
 SAMPLES = 96
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -93,6 +96,13 @@ material('SigR', srgb(0x2a0808), 0.3)
 material('SigY', srgb(0x2a1e05), 0.3)
 material('SigG', srgb(0x062a12), 0.3)
 material('SigHousing', srgb(0x1c1e21), 0.6)
+material('SignRed', srgb(0xc21a1a), 0.45)
+material('SignWhite', srgb(0xf2f2ee), 0.45)
+material('SignYellow', srgb(0xf2c81e), 0.45)
+material('SignGreen', srgb(0x1f7a3a), 0.45)
+material('SignBack', srgb(0x8d9297), 0.5, 0.6)
+material('Wood', srgb(0x7a5a3a), 0.8)
+material('Concrete', srgb(0x8c8a84), 0.9)
 
 
 # ---------------------------------------------------------------------------
@@ -346,7 +356,7 @@ def S(x, z0, zb, zr, w, wr, span='body', wb=None):
     return d
 
 
-def car(name, L, W, H, kind, subdiv=2):
+def car(name, L, W, H, kind, subdiv=2, wheels=True):
     hl = L / 2
     w = W / 2
     z0 = 0.22
@@ -394,7 +404,8 @@ def car(name, L, W, H, kind, subdiv=2):
     wheel_x = [-L * 0.32, L * 0.31]
     r = 0.33 if kind != 'suv' else 0.37
     parts = [body]
-    parts += wheel_set(wheel_x, w - 0.12, r, 0.22, name)
+    if wheels:
+        parts += wheel_set(wheel_x, w - 0.12, r, 0.22, name)
     for wx in wheel_x:
         parts += arch(name, wx, w, r)
     for s in (-1, 1):
@@ -406,6 +417,25 @@ def car(name, L, W, H, kind, subdiv=2):
     parts.append(light_on(body, f'{name}_pf', 'Plate', 0, grille_z - 0.13, True, (0.5, 0.11), inset=-0.01))
     parts.append(light_on(body, f'{name}_pr', 'Plate', 0, 0.62 if kind != 'suv' else 0.78, False, (0.5, 0.11), inset=0.0))
     return join(parts, name)
+
+
+def player_wheel(name, r=0.33, width=0.24):
+    """a single wheel around the origin (axis = Y) with spokes, so its spin shows"""
+    parts = [
+        cylinder(name + '_tire', r, width, (0, 0, 0), 'Rubber', segs=28),
+        cylinder(name + '_barrel', r * 0.7, width + 0.006, (0, 0, 0), 'Well', segs=24),
+        cylinder(name + '_lip', r * 0.72, 0.03, (0, width / 2, 0), 'Rim', segs=24),
+        cylinder(name + '_hub', r * 0.2, 0.05, (0, width / 2 + 0.005, 0), 'Chrome', segs=12),
+    ]
+    for i in range(5):
+        a = i / 5 * 2 * math.pi
+        sp = box(f'{name}_sp{i}', (r * 0.62, 0.035, 0.07), (0, 0, 0), 'Rim', bevel=0.012, segs=1)
+        sp.matrix_world = Matrix.Translation((math.cos(a) * r * 0.38, width / 2 - 0.004, math.sin(a) * r * 0.38)) @ Matrix.Rotation(-a, 4, 'Y')
+        bpy.context.view_layer.update()
+        parts.append(sp)
+    ob = join(parts, name)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    return ob
 
 
 def arch(name, x, w, r):
@@ -690,6 +720,82 @@ def traffic_signal(name):
     return join(parts, name)
 
 
+def plate(name, pts, x, thick, mat):
+    """flat sign plate: polygon pts (y, z) in the plane x, facing +X"""
+    bm = bmesh.new()
+    front = [bm.verts.new((x + thick / 2, y, z)) for y, z in pts]
+    back = [bm.verts.new((x - thick / 2, y, z)) for y, z in pts]
+    bm.faces.new(front)
+    bm.faces.new(list(reversed(back)))
+    n = len(pts)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((front[j], front[i], back[i], back[j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ob = new_object(name, bm)
+    set_mats(ob, [mat])
+    return ob
+
+
+def ngon(n, r, cy, cz, rot=0.0):
+    return [(cy + math.cos(rot + i / n * 2 * math.pi) * r, cz + math.sin(rot + i / n * 2 * math.pi) * r) for i in range(n)]
+
+
+def sign_post(name, h=2.9):
+    return cylinder(name + '_post', 0.03, h, (-0.04, 0, h / 2), 'Steel', segs=8, axis='Z')
+
+
+def sign_giveway(name):
+    z = 2.45
+    return join([
+        sign_post(name),
+        plate(name + '_b', ngon(3, 0.5, 0, z, -math.pi / 2), 0.0, 0.012, 'SignBack'),
+        plate(name + '_r', ngon(3, 0.5, 0, z, -math.pi / 2), 0.009, 0.008, 'SignRed'),
+        plate(name + '_w', ngon(3, 0.31, 0, z, -math.pi / 2), 0.016, 0.008, 'SignWhite'),
+    ], name)
+
+
+def sign_stop(name):
+    z = 2.45
+    return join([
+        sign_post(name),
+        plate(name + '_b', ngon(8, 0.47, 0, z, math.pi / 8), 0.0, 0.012, 'SignBack'),
+        plate(name + '_w', ngon(8, 0.47, 0, z, math.pi / 8), 0.009, 0.008, 'SignWhite'),
+        plate(name + '_r', ngon(8, 0.43, 0, z, math.pi / 8), 0.016, 0.008, 'SignRed'),
+        plate(name + '_t', [(-0.3, z - 0.07), (0.3, z - 0.07), (0.3, z + 0.07), (-0.3, z + 0.07)], 0.023, 0.006, 'SignWhite'),
+    ], name)
+
+
+def bus_shelter(name):
+    """glass shelter with a bench, a litter bin and the stop sign (H); open toward +X"""
+    W, D, H = 4.0, 1.5, 2.45
+    parts = []
+    for y in (-W / 2, 0, W / 2):
+        parts.append(box(f'{name}_p{y}', (0.07, 0.07, H), (-D / 2, y, H / 2), 'Iron'))
+    for y in (-W / 2, W / 2):
+        parts.append(box(f'{name}_f{y}', (0.07, 0.07, H), (D / 2 - 0.2, y, H / 2), 'Iron'))
+        parts.append(box(f'{name}_s{y}', (D - 0.25, 0.03, H - 0.75), (-0.1, y, 0.45 + (H - 0.75) / 2), 'Glass'))
+    parts.append(box(name + '_back', (0.03, W - 0.1, H - 0.75), (-D / 2, 0, 0.45 + (H - 0.75) / 2), 'Glass'))
+    parts.append(box(name + '_roof', (D + 0.5, W + 0.3, 0.09), (0.05, 0, H + 0.04), 'Iron', bevel=0.02))
+    parts.append(box(name + '_seat', (0.42, W * 0.6, 0.06), (-D / 2 + 0.36, -W * 0.12, 0.47), 'Wood', bevel=0.012))
+    for y in (-W * 0.38, W * 0.14):
+        parts.append(box(f'{name}_leg{y}', (0.36, 0.05, 0.44), (-D / 2 + 0.36, y, 0.22), 'Iron'))
+    parts.append(cylinder(name + '_bin', 0.19, 0.75, (-D / 2 + 0.3, W * 0.36, 0.5), 'Steel', segs=12, axis='Z'))
+    parts.append(box(name + '_slab', (D + 0.6, W + 0.5, 0.06), (0, 0, 0.0), 'Concrete'))
+    # stop sign: green H on a yellow disc with a green rim
+    sy = W / 2 + 0.55
+    z = 2.6
+    parts.append(cylinder(name + '_sp', 0.035, 3.0, (D / 2 - 0.2, sy, 1.5), 'Steel', segs=8, axis='Z'))
+    for sx, tag in ((1, 'a'), (-1, 'b')):
+        x0 = D / 2 - 0.2 + sx * 0.05
+        parts.append(plate(f'{name}_g{tag}', ngon(20, 0.36, sy, z), x0, 0.01, 'SignGreen'))
+        parts.append(plate(f'{name}_y{tag}', ngon(20, 0.3, sy, z), x0 + sx * 0.007, 0.008, 'SignYellow'))
+        for yy in (-0.11, 0.11):
+            parts.append(plate(f'{name}_h{tag}{yy}', [(sy + yy - 0.035, z - 0.17), (sy + yy + 0.035, z - 0.17), (sy + yy + 0.035, z + 0.17), (sy + yy - 0.035, z + 0.17)], x0 + sx * 0.014, 0.006, 'SignGreen'))
+        parts.append(plate(f'{name}_hb{tag}', [(sy - 0.11, z - 0.035), (sy + 0.11, z - 0.035), (sy + 0.11, z + 0.035), (sy - 0.11, z + 0.035)], x0 + sx * 0.014, 0.006, 'SignGreen'))
+    return join(parts, name)
+
+
 # ---------------------------------------------------------------------------
 # AO bake + export
 # ---------------------------------------------------------------------------
@@ -734,6 +840,12 @@ ASSETS = [
     ('lamp_classic', lambda: lamp_classic('lamp_classic'), False),
     ('lamp_modern', lambda: lamp_modern('lamp_modern'), False),
     ('signal', lambda: traffic_signal('signal'), True),
+    ('sign_giveway', lambda: sign_giveway('sign_giveway'), True),
+    ('sign_stop', lambda: sign_stop('sign_stop'), True),
+    ('bus_shelter', lambda: bus_shelter('bus_shelter'), True),
+    # the player's car: body without wheels + one wheel the app places four times
+    ('player_body', lambda: car('player_body', 4.5, 1.84, 1.36, 'sedan', wheels=False), True),
+    ('player_wheel', lambda: player_wheel('player_wheel'), True, False),
 ]
 
 
@@ -758,11 +870,13 @@ ASSETS += [
 ]
 
 finals = []
-for name, build, fx in ASSETS:
+for name, build, fx, *rest in ASSETS:
+    if ONLY is not None and name not in ONLY:
+        continue
     t = time.time()
     ob = build()
     ob.name = name
-    finalize(ob, forward_x=fx)
+    finalize(ob, forward_x=fx, ground=rest[0] if rest else True)
     finals.append(ob)
     print(f'{name}: {len(ob.data.polygons)} faces ({time.time() - t:.1f} s)')
 

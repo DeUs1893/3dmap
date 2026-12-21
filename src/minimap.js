@@ -159,6 +159,19 @@ export class Minimap {
     g.closePath();
     g.fill();
 
+    // extra markers (drive mode): parked car, job destination
+    for (const m of this.markers ?? []) {
+      const [mx, my] = this.toMap(m.x, m.z);
+      g.fillStyle = m.color;
+      g.strokeStyle = 'rgba(0,0,0,0.55)';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      if (m.ring) g.arc(mx, my, 6, 0, Math.PI * 2);
+      else g.rect(mx - 3.5, my - 3.5, 7, 7);
+      g.fill();
+      g.stroke();
+    }
+
     g.fillStyle = '#fff';
     g.beginPath();
     g.arc(cx, cy, 4, 0, Math.PI * 2);

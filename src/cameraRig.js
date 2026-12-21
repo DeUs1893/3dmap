@@ -53,11 +53,15 @@ export class CameraRig {
     });
     window.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-      if (e.code === 'KeyF' && !e.repeat) this.setMode(this.mode === 'fly' ? 'orbit' : 'fly');
-      if (e.code === 'KeyG' && !e.repeat) this.setMode(this.mode === 'walk' ? 'orbit' : 'walk');
+      // behind the wheel F and G are not mode switches (E gets you out)
+      if (this.mode !== 'drive') {
+        if (e.code === 'KeyF' && !e.repeat) this.setMode(this.mode === 'fly' ? 'orbit' : 'fly');
+        if (e.code === 'KeyG' && !e.repeat) this.setMode(this.mode === 'walk' ? 'orbit' : 'walk');
+      }
       this.keys.add(e.code);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => this.keys.clear());
     domElement.addEventListener('wheel', (e) => {
       if (this.mode !== 'fly') return;
       this.flySpeed = THREE.MathUtils.clamp(this.flySpeed * (e.deltaY > 0 ? 0.85 : 1.18), 8, 900);
@@ -76,7 +80,19 @@ export class CameraRig {
     if (mode === this.mode) return;
     this.mode = mode;
     this.flight = null;
-    if (mode === 'fly' || mode === 'walk') {
+    if (this.camera.fov !== 55) {
+      this.camera.fov = 55;
+      this.camera.updateProjectionMatrix();
+    }
+    if (mode === 'drive') {
+      // the car's chase camera owns the view (drive/player.js)
+      this.orbit.enabled = false;
+      document.exitPointerLock?.();
+      if (this.camera.near !== 0.5) {
+        this.camera.near = 0.5;
+        this.camera.updateProjectionMatrix();
+      }
+    } else if (mode === 'fly' || mode === 'walk') {
       this.orbit.enabled = false;
       const dir = new THREE.Vector3();
       this.camera.getWorldDirection(dir);
@@ -128,6 +144,8 @@ export class CameraRig {
       if (f.t >= f.duration) this.flight = null;
     } else if (this.mode === 'orbit') {
       this.orbit.update();
+    } else if (this.mode === 'drive') {
+      return; // camera placed by the car
     } else if (this.mode === 'walk') {
       // first-person walk: ground-locked, building collision, slide along walls
       const speed = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 7 : 2.4;

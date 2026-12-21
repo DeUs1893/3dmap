@@ -195,10 +195,11 @@ function vehicleMaterial() {
           float brake = mod(st, 2.0);
           float indL = step(1.5, mod(st, 4.0));
           float indR = step(3.5, mod(st, 8.0));
+          float lit = 1.0 - step(15.5, st); // 16 = parked, lights off
           if (vLight > 0.5 && vLight < 1.5) {
-            totalEmissiveRadiance += vec3(1.0, 0.06, 0.03) * (0.25 + uNight * 1.1 + brake * 3.2);
+            totalEmissiveRadiance += vec3(1.0, 0.06, 0.03) * (0.25 + uNight * 1.1 * lit + brake * 3.2);
           } else if (vLight > 1.5 && vLight < 2.5) {
-            totalEmissiveRadiance += vec3(1.0, 0.95, 0.85) * (0.05 + uNight * 3.0);
+            totalEmissiveRadiance += vec3(1.0, 0.95, 0.85) * (0.05 + uNight * 3.0 * lit);
           } else if (vLight > 2.5 && vLight < 3.5) {
             totalEmissiveRadiance += vec3(1.0, 0.55, 0.05) * indL * uBlink * 3.5;
           } else if (vLight > 3.5 && vLight < 4.5) {
@@ -213,7 +214,7 @@ function vehicleMaterial() {
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'sim-vehicles-v2';
+  mat.customProgramCacheKey = () => 'sim-vehicles-v3';
   return weatherize(mat, { wet: true, snow: true, snowMul: 0.6 });
 }
 
