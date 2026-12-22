@@ -75,7 +75,7 @@ for (const L of net.links) {
 }
 console.log(`${onBridges} lane points on bridges, ${steps} steps, ${off} places where the car would leave the lane`);
 assert(onBridges > 500 && steps < 6, 'bridge decks have steps');
-assert(off < 90, 'drive mode and traffic disagree on the height');
+assert(off < 40, 'drive mode and traffic disagree on the height');
 
 // tiles: finest ones near the camera, coarse ones far away, everything finite
 const t0 = performance.now();

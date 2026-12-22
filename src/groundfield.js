@@ -279,10 +279,24 @@ class GroundField {
       if (!p) continue;
       const R = (w.highway ? w.width / 2 : 1.8) + 1;
       for (let i = 1; i < p.x.length; i++) {
-        if (!p.deck[i] && !p.deck[i - 1]) continue;
+        const onDeck = p.deck[i] || p.deck[i - 1];
+        if (!onDeck && !(p.own[i] && p.own[i - 1] && w.rank <= 3)) continue;
         const [ax, az] = [p.x[i - 1], p.z[i - 1]];
         const [dx, dz] = [p.x[i] - ax, p.z[i] - az];
         const l2 = dx * dx + dz * dz || 1;
+        if (!onDeck) {
+          // the approach: ground level with the road, nowhere above it
+          for (let j = Math.max(0, Math.ceil((Math.min(az, p.z[i]) - R - minZ) / CELL)); j <= Math.min(nz - 1, Math.floor((Math.max(az, p.z[i]) + R - minZ) / CELL)); j++) {
+            for (let k = Math.max(0, Math.ceil((Math.min(ax, p.x[i]) - R - minX) / CELL)); k <= Math.min(nx - 1, Math.floor((Math.max(ax, p.x[i]) + R - minX) / CELL)); k++) {
+              const [x, z] = [minX + k * CELL, minZ + j * CELL];
+              const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+              if (Math.hypot(ax + dx * t - x, az + dz * t - z) > R) continue;
+              const y = p.y[i - 1] + (p.y[i] - p.y[i - 1]) * t;
+              if (h[j * nx + k] > y && h[j * nx + k] < y + 1) h[j * nx + k] = y;
+            }
+          }
+          continue;
+        }
         under(Math.min(ax, p.x[i]) - R, Math.min(az, p.z[i]) - R, Math.max(ax, p.x[i]) + R, Math.max(az, p.z[i]) + R, 0.1, (x, z) => {
           const t = ((x - ax) * dx + (z - az) * dz) / l2;
           if (t < 0 || t > 1 || Math.hypot(ax + dx * t - x, az + dz * t - z) > R) return null;

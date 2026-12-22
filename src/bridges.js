@@ -14,6 +14,7 @@ const STEP = 2.5; // m between profile points
 const CELL = 24; // m, lookup grid of the deck triangles
 const FILL = 1.5; // m, a road higher than this above the ground stands on a deck, lower on a bank
 const LEAD = 20; // m of road beside a deck whose height is better known from the deck than from the ground
+const GAP = 45; // m beside a deck where the ground may still have the hole below the bridge
 const JOIN = 8; // m beside a deck where the road keeps its own height
 
 let bodies = [];
@@ -128,6 +129,16 @@ function sampleWay(way, ground) {
   r.body = new Int32Array(n).fill(-1);
   r.deck = new Uint8Array(n);
   return r;
+}
+
+/** ground along a road without holes whose rims are steeper than any road */
+function withoutGaps(r) {
+  if (r.e) return r.e;
+  const e = (r.e = r.g.slice());
+  const k = Math.max(0.1, r.slope * 1.5);
+  for (let i = 1; i < r.n; i++) e[i] = Math.max(e[i], e[i - 1] - k * (r.s[i] - r.s[i - 1]));
+  for (let i = r.n - 2; i >= 0; i--) e[i] = Math.max(e[i], e[i + 1] - k * (r.s[i + 1] - r.s[i]));
+  return e;
 }
 
 /** which surveyed deck a bridge runs on, point by point */
@@ -354,6 +365,11 @@ export function prepareBridges(roads, rails, ground) {
 
   // ---- abutments: the road coming in tells the height, not the slope below it ----
   const lead = [];
+  // the surveyed deck nearest to one end of a bridge that itself has none there
+  const deckNear = (r, e) => {
+    for (let i = e; i >= 0 && i < r.n && Math.abs(r.s[i] - r.s[e]) < 25; i += e ? -1 : 1) if (r.body[i] >= 0) return r.y[i];
+    return null;
+  };
   for (const r of bridges) {
     for (const e of [0, r.n - 1]) {
       const node = r.node[e];
@@ -386,9 +402,11 @@ export function prepareBridges(roads, rails, ground) {
       // from there back to the bridge, no steeper than roads are
       let y = q.g[k];
       const max = Math.max(r.slope, q.slope);
+      const deck = deckNear(r, e);
       for (; k !== at; k -= dir) {
         const step = max * Math.abs(q.s[k] - q.s[k - dir]);
-        y = Math.max(y - step, Math.min(y + step, q.g[k - dir]));
+        // towards the deck if it is known, not down the bank
+        y = Math.max(y - step, Math.min(y + step, deck === null ? q.g[k - dir] : Math.max(q.g[k - dir], deck)));
         if (Math.abs(q.s[k] - q.s[at]) < 5.1 && Math.abs(q.s[k] - q.s[at]) > 2.4) {
           const h = Math.abs(q.s[k] - q.s[at]);
           lead.push({ node, y, h, dx: (q.x[k] - q.x[at]) / h, dz: (q.z[k] - q.z[at]) / h });
@@ -423,6 +441,7 @@ export function prepareBridges(roads, rails, ground) {
     const w = todo.values().next().value;
     todo.delete(w);
     const r = rec(w);
+    const e = w.highway && w.rank <= 3 ? withoutGaps(r) : r.g;
     const lo = new Float64Array(r.n).fill(-Infinity);
     const hi = new Float64Array(r.n).fill(Infinity);
     const dl = new Float64Array(r.n);
@@ -446,7 +465,7 @@ export function prepareBridges(roads, rails, ground) {
     for (let i = 0; i < r.n; i++) {
       if (r.body[i] >= 0) continue;
       // two decks close together: split the difference
-      r.y[i] = lo[i] > hi[i] ? (lo[i] + hi[i]) / 2 : Math.max(lo[i], Math.min(hi[i], r.g[i]));
+      r.y[i] = lo[i] > hi[i] ? (lo[i] + hi[i]) / 2 : Math.max(lo[i], Math.min(hi[i], Math.min(dl[i], dh[i]) < GAP && lo[i] > -Infinity ? e[i] : r.g[i]));
       if (r.node[i] !== null && !nodeY.has(r.node[i]) && Math.abs(r.y[i] - r.g[i]) > 0.1) {
         nodeY.set(r.node[i], r.y[i]);
         reach.set(r.node[i], r.y[i] > r.g[i] ? dl[i] : dh[i]);
@@ -502,8 +521,17 @@ function evenOut(recs, nodeY) {
     const max = r.way.highway ? (r.way.highway === 'steps' ? 0.75 : r.way.rank <= 2 ? 0.07 : 0.12) : r.way.tram ? 0.07 : 0.03;
     for (let i = 1; i < r.n; i++) if (r.p[i].free || r.p[i - 1].free) segs.push({ a: r.p[i - 1], b: r.p[i], max: max * (r.s[i] - r.s[i - 1]) });
   }
-  for (let k = 0; k < 300; k++) {
+  let beside = [];
+  for (let k = 0; k < 400; k++) {
+    if (k === 60) beside = overlaps(recs); // once the worst steps are gone
     let worst = 0;
+    // tracks and slip roads share the surface of the road they overlap
+    for (const { p, a, b, t } of beside) {
+      const over = a.y + (b.y - a.y) * t - p.y;
+      if (Math.abs(over) <= 0.005) continue;
+      worst = Math.max(worst, Math.abs(over));
+      p.y += over;
+    }
     for (const { a, b, max } of segs) {
       const over = Math.abs(b.y - a.y) - max;
       if (over <= 0.002) continue;
@@ -512,9 +540,63 @@ function evenOut(recs, nodeY) {
       if (a.free) a.y += step;
       if (b.free) b.y -= step;
     }
-    if (worst < 0.01) break;
+    if (worst < 0.01 && k > 60) break;
   }
   for (const r of recs) for (let i = 0; i < r.n; i++) r.y[i] = r.p[i].y;
+}
+
+/** points of tracks, paths and minor roads lying on a more important road at nearly its height */
+function overlaps(recs) {
+  const half = (w) => (w.highway ? w.width / 2 : w.tram ? 1.2 : 1.8);
+  const weight = (w) => (w.highway ? 10 - w.rank + w.width / 100 + (w.id % 97) / 1e5 : w.tram ? 1 : 0);
+  const cells = new Map();
+  for (const r of recs) {
+    if (!r.way.highway || r.way.rank > 3) continue;
+    for (let i = 1; i < r.n; i++) {
+      const id = key(Math.floor(r.x[i] / CELL), Math.floor(r.z[i] / CELL));
+      if (!cells.has(id)) cells.set(id, []);
+      cells.get(id).push({ r, i });
+    }
+  }
+  const out = new Map(); // point → what it follows
+  // second round: roads of estimated height follow lesser ones that are bound themselves
+  for (const round of [1, 2]) for (const r of recs) {
+    for (let i = 0; i < r.n; i++) {
+      const p = r.p[i];
+      if (!p.free || out.has(p) || (round === 2 && !(r.deck[i] && r.body[i] < 0))) continue;
+      let best = null;
+      const [cx, cz] = [Math.floor(r.x[i] / CELL), Math.floor(r.z[i] / CELL)];
+      for (let gx = cx - 1; gx <= cx + 1; gx++) {
+        for (let gz = cz - 1; gz <= cz + 1; gz++) {
+          for (const { r: q, i: k } of cells.get(key(gx, gz)) ?? []) {
+            if (q === r) continue;
+            // the survey counts more than the class of the road
+            const known = (q.body[k] >= 0 ? 1 : 0) - (r.body[i] >= 0 ? 1 : 0);
+            if (known < 0) continue;
+            if (round === 1 ? !known && weight(q.way) <= weight(r.way) : !out.has(q.p[k]) || out.get(q.p[k]).q === r) continue;
+            const [a, b] = [q.p[k - 1], q.p[k]];
+            if (a === p || b === p) continue;
+            const [dx, dz] = [q.x[k] - q.x[k - 1], q.z[k] - q.z[k - 1]];
+            const t = ((r.x[i] - q.x[k - 1]) * dx + (r.z[i] - q.z[k - 1]) * dz) / (dx * dx + dz * dz || 1);
+            if (t < -0.05 || t > 1.05) continue;
+            const d = Math.hypot(q.x[k - 1] + dx * t - r.x[i], q.z[k - 1] + dz * t - r.z[i]) - half(q.way) - half(r.way);
+            // sidewalks belong to the road beside them, even with a gap; the
+            // survey often has a single flat step there
+            const j = i || 1;
+            const [ex, ez] = [r.x[j] - r.x[j - 1], r.z[j] - r.z[j - 1]];
+            const along = Math.abs(ex * dx + ez * dz) > 0.9 * Math.hypot(ex, ez) * Math.hypot(dx, dz);
+            const walk = r.way.highway && r.way.rank > 3 && r.way.highway !== 'steps' && r.deck[i] && along;
+            // heights without a survey are only estimates and give way more
+            const tol = r.deck[i] && (walk || r.body[i] < 0) ? 1.6 : 0.7;
+            if (d > (walk ? 2 : 0.2) || Math.abs(a.y + (b.y - a.y) * t - p.y) > tol) continue;
+            if (!best || d < best.d) best = { p, a, b, t, d, q };
+          }
+        }
+      }
+      if (best) out.set(p, best);
+    }
+  }
+  return [...out.values()];
 }
 
 function touchesDeck(w) {

@@ -212,9 +212,18 @@ function createRoadMaterial(tex) {
   return weatherize(mat, { snow: true, snowMul: 0.55, wet: true });
 }
 
-/** unit vectors to the right of a path at every point (miter-averaged) */
-function sideVectors(pts) {
+/**
+ * Unit vectors to the right of a path at every point (miter-averaged).
+ * before/after: directions in which the road arrives and goes on, if it does.
+ */
+function sideVectors(pts, before = null, after = null) {
   return pts.map((_, i) => {
+    const on = i === 0 ? before : i === pts.length - 1 ? after : null;
+    if (on && pts.length > 1) {
+      const own = direction(pts[i ? i - 1 : 0], pts[i || 1]);
+      const l = Math.hypot(own.x + on.x, own.y + on.y);
+      if (l > 0.5) return { x: -(own.y + on.y) / l, z: (own.x + on.x) / l };
+    }
     const a = pts[Math.max(0, i - 1)];
     const b = pts[Math.min(pts.length - 1, i + 1)];
     const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
@@ -222,14 +231,54 @@ function sideVectors(pts) {
   });
 }
 
+function direction(a, b) {
+  const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  return { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+}
+
+/**
+ * OSM splits roads into many ways. For both ends of every way: the direction
+ * in which the road goes on, so that edges and lane lines meet without a jog.
+ */
+function continuations(ways) {
+  const ends = new Map(); // node → [{ way, end, dir }], dir pointing away from the node
+  for (const way of ways) {
+    const pts = projectRing(way.path);
+    if (way.tunnel || !way.nodes || pts.length < 2 || way.nodes.length !== pts.length) continue;
+    const n = pts.length - 1;
+    for (const [end, a, b] of [[0, pts[0], pts[1]], [1, pts[n], pts[n - 1]]]) {
+      const node = way.nodes[end ? n : 0];
+      if (!ends.has(node)) ends.set(node, []);
+      ends.get(node).push({ way, end, kind: way.highway ? (way.rank <= 3 ? 0 : 1) : way.tram ? 2 : 3, dir: direction(a, b) });
+    }
+  }
+  const out = new Map(ways.map((w) => [w, [null, null]]));
+  for (const list of ends.values()) {
+    const partner = (e) => {
+      let best = null;
+      let cos = -0.7;
+      for (const o of list) {
+        const c = o.dir.x * e.dir.x + o.dir.y * e.dir.y;
+        if (o !== e && o.kind === e.kind && c < cos) [best, cos] = [o, c];
+      }
+      return best;
+    };
+    for (const e of list) {
+      const o = partner(e);
+      if (o && partner(o) === e) out.get(e.way)[e.end] = e.end ? o.dir : { x: -o.dir.x, y: -o.dir.y };
+    }
+  }
+  return out;
+}
+
 /**
  * A road lying in the ground: points close enough together that both edges
  * follow it within 1 cm, no more than needed on even stretches.
  * Returns { pts, ys: [right edge, left edge][] }.
  */
-function layOnGround(piece, half, lift, heightAt = groundY) {
+function layOnGround(piece, half, lift, heightAt = groundY, before = null, after = null) {
   const pts = densifyPath(piece, 3);
-  const side = sideVectors(pts);
+  const side = sideVectors(pts, before, after);
   const ys = pts.map((p, i) => [1, -1].map((s) => heightAt(p.x + side[i].x * half * s, p.y + side[i].z * half * s) + lift));
   const keep = new Uint8Array(pts.length);
   keep[0] = keep[pts.length - 1] = 1;
@@ -262,7 +311,7 @@ function layOnGround(piece, half, lift, heightAt = groundY) {
     split(last, i);
     last = i;
   }
-  return { pts: pts.filter((_, i) => keep[i]), ys: ys.filter((_, i) => keep[i]) };
+  return { pts: pts.filter((_, i) => keep[i]), ys: ys.filter((_, i) => keep[i]), side: side.filter((_, i) => keep[i]) };
 }
 
 // Where two roads overlap, the more important one lies on top, then the wider
@@ -271,14 +320,13 @@ function layOnGround(piece, half, lift, heightAt = groundY) {
 const ribbonLift = (road) => ROAD_LIFT + 0.005 * (1.5 - road.rank) + 0.001 * Math.min(8, road.width / 2);
 
 /** @param ys height per point, or [right, left] per point */
-function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneInfo = NO_LANES, surfInfo = NO_SURF) {
+function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneInfo = NO_LANES, surfInfo = NO_SURF, side = sideVectors(pts)) {
   const { pos, col, idx, road, lane, surf } = arrays;
   const n = pts.length;
   if (n < 2) return;
   const half = width / 2;
   const start = pos.length / 3;
 
-  const side = sideVectors(pts);
   let u = 0;
   for (let i = 0; i < n; i++) {
     const px = side[i].x;
@@ -334,28 +382,39 @@ export function buildRoads(roads, rails, tex = null) {
 
   const statueSpots = [];
   // stretches of a way: { pts, ys, deck }
+  const goesOn = new Map([...continuations(roads), ...continuations(rails)]);
   const stretches = (way, half, lift) => {
     const out = [];
+    const lay = (path, height, deck, before, after) => {
+      for (const piece of clipPathToRect(path, rect)) {
+        if (piece.length < 2) continue;
+        // where the map ends nothing goes on
+        const b = piece[0].distanceTo(path[0]) < 0.01 ? before : null;
+        const a = piece[piece.length - 1].distanceTo(path[path.length - 1]) < 0.01 ? after : null;
+        out.push({ ...layOnGround(piece, half, lift, height, b, a), deck });
+      }
+    };
+    const [before, after] = goesOn.get(way);
     if (!way.profile) {
-      for (const piece of clipPathToRect(projectRing(way.path), rect)) if (piece.length > 1) out.push({ ...layOnGround(piece, half, lift), deck: false });
+      lay(projectRing(way.path), groundY, false, before, after);
       return out;
     }
     const p = way.profile;
     for (const { deck, from, to } of profileRuns(p)) {
       const run = [];
-      for (let i = from; i <= to; i++) run.push(new THREE.Vector2(p.x[i], p.z[i]));
+      const at = (i) => new THREE.Vector2(p.x[i], p.z[i]);
+      for (let i = from; i <= to; i++) run.push(at(i));
+      const b = from > 0 ? direction(at(from - 1), at(from)) : before;
+      const a = to < p.x.length - 1 ? direction(at(to), at(to + 1)) : after;
       // decks reach a little into the next stretch: no wedge-shaped gap in bends
       if (deck) {
         const m = run.length - 1;
-        const [a, b] = [run[0].clone().sub(run[1]).setLength(0.4), run[m].clone().sub(run[m - 1]).setLength(0.4)];
-        run[0].add(a);
-        run[m].add(b);
+        const [u, v] = [run[0].clone().sub(run[1]).setLength(0.4), run[m].clone().sub(run[m - 1]).setLength(0.4)];
+        run[0].add(u);
+        run[m].add(v);
       }
-      for (const piece of clipPathToRect(run, rect)) {
-        if (piece.length < 2) continue;
-        const height = deck ? (x, z) => profileAt(way, x, z).y : (x, z) => Math.max(heightOn(way, x, z, groundY), groundY(x, z));
-        out.push({ ...layOnGround(piece, half, lift, height), deck });
-      }
+      const height = deck ? (x, z) => profileAt(way, x, z).y : (x, z) => Math.max(heightOn(way, x, z, groundY), groundY(x, z));
+      lay(run, height, deck, b, a);
     }
     return out;
   };
@@ -367,24 +426,24 @@ export function buildRoads(roads, rails, tex = null) {
       const lay = roadLayout(road.tags);
       laneInfo = [lay.lanesF, lay.lanesB, lay.laneWidth / (road.width / 2)];
     }
-    for (const { pts, ys, deck } of stretches(road, road.width / 2, ribbonLift(road))) {
+    for (const { pts, ys, side, deck } of stretches(road, road.width / 2, ribbonLift(road))) {
       if (pts.length < 2) continue;
-      appendRibbon(arrays, pts, ys, road.width, color, !deck, road.rank, laneInfo, [surfaceCode(road), road.width / 2]);
+      appendRibbon(arrays, pts, ys, road.width, color, !deck, road.rank, laneInfo, [surfaceCode(road), road.width / 2], side);
       if (deck && /^Alte Mainbr/i.test(road.name ?? '')) collectStatueSpots(statueSpots, pts, ys.map((y) => y[0]), road.width);
     }
   }
 
   for (const rail of rails) {
     if (rail.tunnel) continue;
-    for (const { pts, ys, deck } of stretches(rail, rail.tram ? 1.2 : 1.8, RAIL_LIFT)) {
+    for (const { pts, ys, side, deck } of stretches(rail, rail.tram ? 1.2 : 1.8, RAIL_LIFT)) {
       if (pts.length < 2) continue;
       if (rail.tram) {
         // the track bed follows the street: setts in the old town, asphalt outside
         const mid = pts[pts.length >> 1];
         const setts = Math.hypot(mid.x - MARKT.x, mid.y - MARKT.z) < 750;
-        appendRibbon(arrays, pts, ys, 2.4, RAIL_COLOR, !deck, RANK_TRAM, NO_LANES, [setts ? 1 : 0, 1.2]);
+        appendRibbon(arrays, pts, ys, 2.4, RAIL_COLOR, !deck, RANK_TRAM, NO_LANES, [setts ? 1 : 0, 1.2], side);
       } else {
-        appendRibbon(arrays, pts, ys, 3.6, BALLAST, !deck, RANK_RAIL, NO_LANES, [-1, 1.8]);
+        appendRibbon(arrays, pts, ys, 3.6, BALLAST, !deck, RANK_RAIL, NO_LANES, [-1, 1.8], side);
       }
     }
   }

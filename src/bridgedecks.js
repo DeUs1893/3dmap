@@ -38,11 +38,11 @@ class Quads {
     return pos.length / 3 - 1;
   }
   /** corners counterclockwise as seen from outside */
-  quad(p, q, r, s, c, c2 = c) {
-    const i = this.vert(...p, c);
-    this.vert(...q, c);
-    this.vert(...r, c2);
-    this.vert(...s, c2);
+  quad(p, q, r, s, c, c2 = c, code = NONE) {
+    const i = this.vert(...p, c, code);
+    this.vert(...q, c, code);
+    this.vert(...r, c2, code);
+    this.vert(...s, c2, code);
     this.a.idx.push(i, i + 1, i + 2, i, i + 2, i + 3);
   }
 }
@@ -71,7 +71,7 @@ class WayIndex {
       }
     });
   }
-  /** calls fn(height, way, dx, dz) for every way whose surface, widened by pad, covers x/z; stops at true */
+  /** calls fn(height, way, dx, dz, meters beyond its edge) for every way whose surface, widened by pad, covers x/z; stops at true */
   some(x, z, pad, fn) {
     const list = this.map.get((Math.floor(x / this.cell) + 4096) * 8192 + Math.floor(z / this.cell) + 4096);
     if (!list) return false;
@@ -79,12 +79,13 @@ class WayIndex {
       const dx = s.bx - s.ax;
       const dz = s.bz - s.az;
       const t = Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / (dx * dx + dz * dz || 1)));
-      if (Math.hypot(s.ax + dx * t - x, s.az + dz * t - z) > s.half + pad) continue;
+      const e = Math.hypot(s.ax + dx * t - x, s.az + dz * t - z) - s.half;
+      if (e > pad) continue;
       if (s.ay === null) {
         s.ay = groundY(s.ax, s.az);
         s.by = groundY(s.bx, s.bz);
       }
-      if (fn(s.ay + (s.by - s.ay) * t, s.w, dx, dz)) return true;
+      if (fn(s.ay + (s.by - s.ay) * t, s.w, dx, dz, e)) return true;
     }
     return false;
   }
@@ -107,6 +108,23 @@ export function appendBridgeDecks(arrays, roads, rails) {
   const crossing = (x, z, y, pad, nx, nz) =>
     index.some(x, z, pad, (h, w, dx, dz) => Math.abs(h - y) < 1 && Math.abs(dx * nx + dz * nz) > 0.5 * Math.hypot(dx, dz));
   const bodyAt = (x, z, y, tol) => decksAt(x, z).some((d) => Math.abs(d.y + offset(d.bi, x, z) - y) < tol);
+
+  // Sidewalks often run a little beside the surveyed deck they belong to: they
+  // get a slab of their own that reaches over to it.
+  const besideDeck = new Map();
+  for (const w of decked) {
+    const p = w.profile;
+    besideDeck.set(w, Array.from(p.x, (x, i) => (p.deck[i] && p.body[i] >= 0 && !decksAt(x, p.z[i], 0.15).length && !bodyAt(x, p.z[i], p.y[i], 0.8) ? 1 : 0)));
+  }
+  const annexes = new WayIndex(decked.filter((w) => besideDeck.get(w).includes(1)));
+  const annexAt = (x, z, y) =>
+    annexes.some(x, z, 0.3, (h, w) => {
+      if (Math.abs(h - y) > 0.8) return false;
+      const p = w.profile;
+      let k = 0;
+      for (let i = 1; i < p.x.length; i++) if (Math.hypot(p.x[i] - x, p.z[i] - z) < Math.hypot(p.x[k] - x, p.z[k] - z)) k = i;
+      return besideDeck.get(w)[k] === 1;
+    });
 
   /**
    * Edge a→b of a deck with the outward normal n: beam below, railing above.
@@ -177,10 +195,12 @@ export function appendBridgeDecks(arrays, roads, rails) {
     const height = (v) => {
       const d = decksAt(v.x, v.y, 0.5).find((e) => e.bi === bi);
       let y = (d ? d.y : 0) + offset(bi, v.x, v.y);
-      // below every carriageway around, or it shows through where they tilt
+      // below every carriageway around, or it shows through where they tilt;
+      // from 2 m beside them it may rise again, gently
       const y0 = y;
-      index.some(v.x, v.y, 2, (h) => {
-        if (Math.abs(h - y0) < 1.2) y = Math.min(y, h - 0.03);
+      index.some(v.x, v.y, 6, (h, w, dx, dz, e) => {
+        // the survey has steps where the real deck slopes: its own ways know better
+        if (h - y0 < 1.2 && y0 - h < (waysOn[bi].has(w) ? 2.2 : 1.2)) y = Math.min(y, h - 0.03 + Math.max(0, e - 2) * 0.3);
         return false;
       });
       return y;
@@ -222,6 +242,10 @@ export function appendBridgeDecks(arrays, roads, rails) {
       if ((o.x - a.x) * nx + (o.y - a.y) * nz > 0) [nx, nz] = [-nx, -nz];
       const [x, z, y] = [(a.x + b.x) / 2, (a.y + b.y) / 2, (ys[e[0]] + ys[e[1]]) / 2];
       if ([0.4, 1.3, 2.4].some((d) => bodyAt(x + nx * d, z + nz * d, y, 0.8))) continue; // the next part of the same deck
+      if ([0.6, 1.2, 1.8, 2.4].some((d) => annexAt(x + nx * d, z + nz * d, y))) {
+        edge([a.x, ys[e[0]], a.y], [b.x, ys[e[1]], b.y], nx, nz, 'none', under); // a sidewalk goes on beside it
+        continue;
+      }
       // lanes wider than the surveyed deck: the railing stands beside them
       let out = 0;
       while (!arch && out < 1.2 && levelWith(x + nx * (out + 0.1), z + nz * (out + 0.1), y, 0, 0.5) && !crossing(x + nx, z + nz, y, 0.4, nx, nz)) out += 0.3;
@@ -242,12 +266,34 @@ export function appendBridgeDecks(arrays, roads, rails) {
       const l = Math.hypot(p.x[b] - p.x[a], p.z[b] - p.z[a]) || 1;
       return [-(p.z[b] - p.z[a]) / l, (p.x[b] - p.x[a]) / l];
     };
+    const beside = besideDeck.get(w);
+    const REACH = 3;
+    // meters from the axis to the surveyed deck on that side, or half the width
+    const toDeck = (i, s, sgn) => {
+      if (!beside[i]) return half;
+      for (let t = half; t < half + REACH; t += 0.1) if (bodyAt(p.x[i] + s[0] * sgn * t, p.z[i] + s[1] * sgn * t, p.y[i], 0.8)) return t + 0.1;
+      return half;
+    };
     for (let i = 1; i < n; i++) {
-      if (!(p.deck[i] || p.deck[i - 1]) || (p.body[i] >= 0 && p.body[i - 1] >= 0)) continue;
+      if (!(p.deck[i] || p.deck[i - 1]) || (p.body[i] >= 0 && p.body[i - 1] >= 0 && !(beside[i] && beside[i - 1]))) continue;
       const [s0, s1] = [side(i - 1), side(i)];
       const at = (k, s, sgn, dy = 0) => [p.x[k] + s[0] * half * sgn, p.y[k] + dy, p.z[k] + s[1] * half * sgn];
       q.quad(at(i - 1, s0, -1, -thick), at(i, s1, -1, -thick), at(i, s1, 1, -thick), at(i - 1, s0, 1, -thick), SOFFIT);
       for (const sgn of [1, -1]) {
+        const [r0, r1] = [toDeck(i - 1, s0, sgn), toDeck(i, s1, sgn)];
+        if (r0 > half || r1 > half) {
+          const to = (k, s, t, dy) => [p.x[k] + s[0] * t * sgn, p.y[k] + dy, p.z[k] + s[1] * t * sgn];
+          const f = [to(i - 1, s0, half - 0.1, -0.03), to(i, s1, half - 0.1, -0.03), to(i, s1, r1, -0.03), to(i - 1, s0, r0, -0.03)];
+          const g = [to(i - 1, s0, half - 0.1, -thick), to(i, s1, half - 0.1, -thick), to(i, s1, r1, -thick), to(i - 1, s0, r0, -thick)];
+          if (sgn > 0) {
+            f.reverse();
+          } else {
+            g.reverse();
+          }
+          q.quad(...f, WALK, WALK, SLABS);
+          q.quad(...g, SOFFIT);
+          if (r0 > half && r1 > half) continue;
+        }
         const a = at(i - 1, s0, sgn);
         const b = at(i, s1, sgn);
         const y = (a[1] + b[1]) / 2;
