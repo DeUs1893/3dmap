@@ -261,10 +261,10 @@ export function sidewalkMaterial(tex) {
         `#include <color_fragment>
         vec2 swUv = vec2(vSw.x, vSw.y) / 1.8;
         float curbTop = step(vKind, 0.5) * (1.0 - step(0.17, vSw.y));
-        ${slabs ? 'vec3 slab = texture2D(uSlabA, swUv).rgb;' : 'vec3 slab = vec3(0.55, 0.54, 0.51);'}
-        vec3 granite = vec3(0.42, 0.42, 0.41) * (0.9 + 0.2 * fract(sin(floor(vSw.x / 0.9) * 12.9898) * 43758.5));
+        ${slabs ? 'vec3 slab = texture2D(uSlabA, swUv).rgb * 0.6; // the baked slabs are almost white' : 'vec3 slab = vec3(0.3, 0.29, 0.27);'}
+        vec3 granite = vec3(0.3, 0.3, 0.295) * (0.9 + 0.2 * fract(sin(floor(vSw.x / 0.9) * 12.9898) * 43758.5));
         vec3 swCol = mix(slab, granite, max(curbTop, step(0.5, vKind) * (1.0 - step(1.5, vKind))));
-        swCol = mix(swCol, vec3(0.28, 0.27, 0.25), step(1.5, vKind)); // skirt
+        swCol = mix(swCol, vec3(0.2, 0.19, 0.18), step(1.5, vKind)); // skirt
         diffuseColor.rgb *= swCol;`
       )
       .replace(
@@ -276,7 +276,7 @@ export function sidewalkMaterial(tex) {
         }` : ''}`
       );
   };
-  mat.customProgramCacheKey = () => `sidewalk-${slabs ? 1 : 0}`;
+  mat.customProgramCacheKey = () => `sidewalk-v2-${slabs ? 1 : 0}`;
   return weatherize(mat, { wet: true, snow: true, snowMul: 0.7 });
 }
 

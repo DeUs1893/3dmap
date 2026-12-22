@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { LANDMARKS } from './config.js';
 import { project, hash01 } from './geo.js';
 import { groundY } from './terrain.js';
+import { chunkMesh } from './chunks.js';
 import { createBuildingMaterial, isStone, windowsAllowed } from './buildings.js';
 import { projectRing, pointInRing } from './polyutil.js';
 
@@ -142,6 +143,25 @@ function facadeStyle(cx, cz, osmType, flood) {
   return Math.hypot(cx - MARKT.x, cz - MARKT.z) < 950 ? 0 : 1;
 }
 
+// Mean footprint width: a long rectangle has area L·w and perimeter 2L, so
+// w ≈ 2 · roof area / perimeter. Garden, city and terrace walls come out below
+// two meters or so and must not get a window grid.
+function meanWidth(qPos, flag, start, count, height) {
+  let roof = 0;
+  let wall = 0;
+  for (let t = start; t + 2 < start + count; t += 3) {
+    const a = t * 3;
+    const ux = (qPos[a + 3] - qPos[a]) / 10, uy = (qPos[a + 4] - qPos[a + 1]) / 10, uz = (qPos[a + 5] - qPos[a + 2]) / 10;
+    const vx = (qPos[a + 6] - qPos[a]) / 10, vy = (qPos[a + 7] - qPos[a + 1]) / 10, vz = (qPos[a + 8] - qPos[a + 2]) / 10;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    if (flag[t]) wall += Math.hypot(nx, nz) / 2;
+    else roof += Math.abs(ny) / 2; // plan area
+  }
+  return wall > 0 ? (2 * roof * height) / wall : Infinity;
+}
+
 export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null, tex = null) {
   let meta;
   let bin;
@@ -177,6 +197,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   const tmp = new THREE.Color();
   let stoneCount = 0;
   let bridgeSkips = 0;
+  let wallCount = 0;
 
   for (const b of meta.buildings) {
     const seed = hash01(Math.round(b.cx * 7 + b.cz * 13));
@@ -227,7 +248,9 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
     )
       .clone()
       .multiplyScalar(0.85 + hash01(Math.round(b.cx * 3 + b.cz)) * 0.3);
-    const eaveForWindows = windowsAllowed(osmType, b.eave) ? b.eave : 0;
+    const isFreeWall = meanWidth(qPos, qFlag, b.s, b.n, b.eave) < 2.4;
+    if (isFreeWall) wallCount++;
+    const eaveForWindows = !isFreeWall && windowsAllowed(osmType, b.eave) ? b.eave : 0;
     const st = facadeStyle(b.cx, b.cz, osmType, flood);
 
     for (let i = b.s; i < b.s + b.n; i++) {
@@ -305,8 +328,8 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   mesh.receiveShadow = true;
   mesh.name = 'buildings-lod2';
   console.info(
-    `[lod2] ${meta.buildings.length} amtliche Gebäudemodelle geladen, ${stoneCount} als Kirche/Turm/Burg erkannt` +
+    `[lod2] ${meta.buildings.length} amtliche Gebäudemodelle geladen, ${stoneCount} als Kirche/Turm/Burg, ${wallCount} als Mauer erkannt` +
       (bridgeSkips ? `, ${bridgeSkips} Brückenbauwerke übersprungen` : '')
   );
-  return { mesh, count: meta.buildings.length };
+  return { mesh: chunkMesh(mesh, 300), material: mesh.material, count: meta.buildings.length };
 }

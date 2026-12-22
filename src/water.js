@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { getMapRect } from './geo.js';
 import { groundY } from './terrain.js';
+import { aerialUniforms } from './lighting.js';
 import { projectRing, clipRingToRect, clipPathToRect, ringArea } from './polyutil.js';
+
+export const NO_MIRROR = 1;
 
 export const waterUniforms = {
   u_time: { value: 0 },
@@ -10,9 +13,14 @@ export const waterUniforms = {
   u_skyZenith: { value: new THREE.Color(0x1c2b4d) },
   u_skyHorizon: { value: new THREE.Color(0xff9d5c) },
   u_deepColor: { value: new THREE.Color(0x121d18) }, // muddy river green
+  u_bodyLight: { value: new THREE.Color(1, 1, 1) }, // daylight reaching the water body (sky.js)
   u_reflMap: { value: null },
   u_textureMatrix: { value: new THREE.Matrix4() },
   u_reflStrength: { value: 1 },
+  // haze (lighting.js); three fills in the scene's fog
+  fogColor: { value: new THREE.Color() },
+  fogDensity: { value: 0 },
+  ...aerialUniforms,
   u_rain: { value: 0 }, // raindrop ripples + dulled glints while it pours
 };
 
@@ -20,6 +28,8 @@ export const waterUniforms = {
  * Prepares water geometry data. Returns:
  *  - level: water surface y
  *  - mask(x, z): water level if the point is inside a water polygon, else null
+ *  - shore(x, z): { d, level } with d = signed distance to the waterline in
+ *    meters (negative in the water), or null when no water is near
  *  - build(): THREE.Mesh of the animated, planar-reflecting water surface
  */
 export function prepareWater(waterPolys, riverLines = []) {
@@ -50,7 +60,7 @@ export function prepareWater(waterPolys, riverLines = []) {
   }
 
   if (!polys.length && !strokes.length) {
-    return { level: 0, mask: () => null, build: () => new THREE.Group() };
+    return { level: 0, mask: () => null, shore: () => null, build: () => new THREE.Group() };
   }
 
   // Per-polygon water level: a pond in a hillside park sits many meters above
@@ -104,6 +114,7 @@ export function prepareWater(waterPolys, riverLines = []) {
   const gw = Math.max(2, Math.ceil((maxX - minX) / res));
   const gh = Math.max(2, Math.ceil((maxZ - minZ) / res));
   const indexGrid = new Uint16Array(gw * gh); // 0 = dry, i+1 = levels[i]
+  const coverage = new Uint8Array(gw * gh); // anti-aliased fill, for a sub-cell waterline
   const canvas = document.createElement('canvas');
   canvas.width = gw;
   canvas.height = gh;
@@ -114,7 +125,9 @@ export function prepareWater(waterPolys, riverLines = []) {
     draw();
     const px = ctx.getImageData(0, 0, gw, gh).data;
     for (let i = 0; i < gw * gh; i++) {
-      if (px[i * 4 + 3] > 127) indexGrid[i] = levelIndex + 1;
+      const a = px[i * 4 + 3];
+      if (a > 127) indexGrid[i] = levelIndex + 1;
+      if (a > coverage[i]) coverage[i] = a;
     }
   };
 
@@ -168,6 +181,64 @@ export function prepareWater(waterPolys, riverLines = []) {
     return levelAtCell(cx, cy);
   };
 
+  // Signed distance to the waterline (chamfer transform, seeded with the
+  // sub-cell position from the fill coverage) plus the nearest water body.
+  const REACH = 14; // meters
+  const dist = new Float32Array(gw * gh).fill(REACH);
+  const nearest = Uint16Array.from(indexGrid);
+  for (let cy = 1; cy < gh - 1; cy++) {
+    for (let cx = 1; cx < gw - 1; cx++) {
+      const i = cy * gw + cx;
+      const wet = indexGrid[i] > 0;
+      let n = 0;
+      for (const j of [i - 1, i + 1, i - gw, i + gw]) if (indexGrid[j] > 0 !== wet) n = Math.max(n, indexGrid[j], indexGrid[i]);
+      if (!n) continue;
+      dist[i] = Math.min(res, Math.max(0.05, Math.abs(0.5 - coverage[i] / 255) * res));
+      nearest[i] = n;
+    }
+  }
+  const relax = (i, j, step) => {
+    if (dist[j] + step < dist[i]) {
+      dist[i] = dist[j] + step;
+      if (!indexGrid[i]) nearest[i] = nearest[j];
+    }
+  };
+  const diag = res * Math.SQRT2;
+  for (let cy = 1; cy < gh - 1; cy++) {
+    for (let cx = 1; cx < gw - 1; cx++) {
+      const i = cy * gw + cx;
+      relax(i, i - 1, res);
+      relax(i, i - gw, res);
+      relax(i, i - gw - 1, diag);
+      relax(i, i - gw + 1, diag);
+    }
+  }
+  for (let cy = gh - 2; cy > 0; cy--) {
+    for (let cx = gw - 2; cx > 0; cx--) {
+      const i = cy * gw + cx;
+      relax(i, i + 1, res);
+      relax(i, i + gw, res);
+      relax(i, i + gw + 1, diag);
+      relax(i, i + gw - 1, diag);
+    }
+  }
+  for (let i = 0; i < dist.length; i++) if (indexGrid[i]) dist[i] = -dist[i];
+
+  const shore = (x, z) => {
+    const fx = (x - minX) / res - 0.5;
+    const fz = (z - minZ) / res - 0.5;
+    const ix = Math.floor(fx);
+    const iz = Math.floor(fz);
+    if (ix < 0 || iz < 0 || ix >= gw - 1 || iz >= gh - 1) return null;
+    const i = iz * gw + ix;
+    const n = nearest[i] || nearest[i + 1] || nearest[i + gw] || nearest[i + gw + 1];
+    if (!n) return null;
+    const ax = fx - ix;
+    const az = fz - iz;
+    const d = (dist[i] * (1 - ax) + dist[i + 1] * ax) * (1 - az) + (dist[i + gw] * (1 - ax) + dist[i + gw + 1] * ax) * az;
+    return d < REACH ? { d, level: levels[Math.min(n - 1, levels.length - 1)] } : null;
+  };
+
   // The surface mesh is generated from the raster mask instead of triangulating
   // the (often fragmented) OSM multipolygons — guarantees full river coverage.
   const build = () => {
@@ -185,20 +256,13 @@ export function prepareWater(waterPolys, riverLines = []) {
       }
       return i;
     };
-    // one cell dilation tucks the stair-stepped edge under the rising bank
-    const wetLevel = (cx, cy) => {
-      if (cx < 0 || cy < 0 || cx >= gw || cy >= gh) return null;
-      return levelAtCell(cx, cy);
-    };
     for (let cy = 0; cy < gh; cy++) {
       for (let cx = 0; cx < gw; cx++) {
-        const lvl =
-          wetLevel(cx, cy) ??
-          wetLevel(cx - 1, cy) ??
-          wetLevel(cx + 1, cy) ??
-          wetLevel(cx, cy - 1) ??
-          wetLevel(cx, cy + 1);
-        if (lvl === null || lvl === undefined) continue;
+        // the surface reaches a few meters under the rising bank, so the
+        // waterline is where the terrain cuts it and not a stair of cells
+        const cell = cy * gw + cx;
+        if (dist[cell] > 6 || !nearest[cell]) continue;
+        const lvl = levels[Math.min(nearest[cell] - 1, levels.length - 1)];
         const a = corner(cx, cy, lvl);
         const b = corner(cx + 1, cy, lvl);
         const c = corner(cx + 1, cy + 1, lvl);
@@ -214,15 +278,19 @@ export function prepareWater(waterPolys, riverLines = []) {
     const mat = new THREE.ShaderMaterial({
       uniforms: waterUniforms,
       side: THREE.DoubleSide,
+      fog: true,
       vertexShader: /* glsl */ `
         uniform mat4 u_textureMatrix;
         varying vec3 vWorldPos;
         varying vec4 vReflCoord;
+        #include <fog_pars_vertex>
         void main() {
           vec4 wp = modelMatrix * vec4(position, 1.0);
           vWorldPos = wp.xyz;
           vReflCoord = u_textureMatrix * wp;
-          gl_Position = projectionMatrix * viewMatrix * wp;
+          vec4 mvPosition = viewMatrix * wp;
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
         }
       `,
       fragmentShader: /* glsl */ `
@@ -232,11 +300,13 @@ export function prepareWater(waterPolys, riverLines = []) {
         uniform vec3 u_skyZenith;
         uniform vec3 u_skyHorizon;
         uniform vec3 u_deepColor;
+        uniform vec3 u_bodyLight;
         uniform sampler2D u_reflMap;
         uniform float u_reflStrength;
         uniform float u_rain;
         varying vec3 vWorldPos;
         varying vec4 vReflCoord;
+        #include <fog_pars_fragment>
 
         float hash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -292,7 +362,7 @@ export function prepareWater(waterPolys, riverLines = []) {
             reflection = mix(skyRefl, tex * 0.25, u_reflStrength * 0.85);
           }
 
-          vec3 color = mix(u_deepColor, reflection, fresnel);
+          vec3 color = mix(u_deepColor * u_bodyLight, reflection, fresnel);
 
           // sun / moon glint (drowned out while it rains)
           float glintMul = 1.0 - 0.85 * u_rain;
@@ -302,7 +372,8 @@ export function prepareWater(waterPolys, riverLines = []) {
           float glitter = pow(max(dot(reflDir, normalize(u_sunDir)), 0.0), 18.0);
           color += u_sunColor * glitter * 0.18 * glintMul;
 
-          gl_FragColor = vec4(color, 0.96);
+          gl_FragColor = vec4(color, 1.0);
+          #include <fog_fragment>
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -316,11 +387,12 @@ export function prepareWater(waterPolys, riverLines = []) {
     return mesh;
   };
 
-  return { level, mask, build };
+  return { level, mask, shore, build };
 }
 
 // ---------------------------------------------------------------------------
-// Planar reflection pass (adapted from three.js Reflector)
+// Planar reflection pass (adapted from three.js Reflector). Street-level
+// clutter sits on layer NO_MIRROR, which the mirror camera does not see.
 // ---------------------------------------------------------------------------
 function attachReflector(mesh, level) {
   const renderTarget = new THREE.WebGLRenderTarget(1024, 1024);
@@ -342,6 +414,9 @@ function attachReflector(mesh, level) {
 
   mesh.onBeforeRender = (renderer, scene, camera) => {
     if (rendering || !camera.isPerspectiveCamera) return;
+    // the GTAO normal pass draws the scene again with an override material and
+    // never looks at the reflection
+    if (scene.overrideMaterial) return;
     if (waterUniforms.u_reflStrength.value < 0.01) return;
 
     cameraWorldPosition.setFromMatrixPosition(camera.matrixWorld);

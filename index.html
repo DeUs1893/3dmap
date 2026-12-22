@@ -48,7 +48,7 @@
         <p class="status" id="status">Initialisiere …</p>
         <p class="loader-fact" id="loader-fact"></p>
       </div>
-      <p class="loader-credit">Daten © OpenStreetMap-Mitwirkende (ODbL) · Gebäude &amp; Gelände: Bayerische Vermessungsverwaltung (CC BY 4.0) · Mapzen/AWS Terrain Tiles</p>
+      <p class="loader-credit">Daten © OpenStreetMap-Mitwirkende (ODbL) · Gebäude &amp; Gelände: Bayerische Vermessungsverwaltung (CC BY 4.0) · Mapzen/AWS Terrain Tiles · Umland: ESA WorldCover 2021 (CC BY 4.0)</p>
     </div>
 
     <!-- Error -->
@@ -151,6 +151,7 @@
           </div>
           <div id="settings-panel" class="hidden">
             <h3>Einstellungen</h3>
+            <label class="set-range"><span>Tag im Jahr <b id="day-label"></b></span><input id="day-slider" type="range" min="1" max="365" step="1" value="172" /></label>
             <label class="set-row"><input type="checkbox" id="set-refl" checked /><span>Wasser-Spiegelungen</span></label>
             <label class="set-row"><input type="checkbox" id="set-traffic" checked /><span>Verkehr &amp; Passanten</span></label>
             <label class="set-row"><input type="checkbox" id="set-birds" checked /><span>Vogelschwärme</span></label>
@@ -178,7 +179,7 @@
         <canvas id="minimap"></canvas>
       </div>
 
-      <div class="hud-attribution"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · <a href="https://geodaten.bayern.de/opengeodata/" target="_blank" rel="noopener">Geodaten © Bayerische Vermessungsverwaltung</a></div>
+      <div class="hud-attribution"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · <a href="https://geodaten.bayern.de/opengeodata/" target="_blank" rel="noopener">Geodaten © Bayerische Vermessungsverwaltung</a> · <a href="https://esa-worldcover.org/" target="_blank" rel="noopener">© ESA WorldCover</a></div>
 
       <footer class="hud-help">
         <div class="help-row" id="help-orbit">

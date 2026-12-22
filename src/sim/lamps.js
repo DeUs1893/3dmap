@@ -3,6 +3,8 @@
 // lamp heads and a baked "light map" — a top-down texture of all light
 // pools that ground, roads and lower facades sample at night.
 import * as THREE from 'three';
+import { castUpToCascade } from '../lighting.js';
+import { NO_MIRROR } from '../water.js';
 import { project, getMapRect } from '../geo.js';
 import { projectRing, densifyPath, clipPathToRect } from '../polyutil.js';
 
@@ -72,6 +74,8 @@ export function placeLamps(data, groundY) {
   return lamps;
 }
 
+const LAMP_BLOCK = 250;
+
 export function buildLampMeshes(scene, lamps, assets, glowTex, clampPointSize) {
   const classic = lamps.filter((l) => l.classic);
   const modern = lamps.filter((l) => !l.classic);
@@ -98,17 +102,30 @@ export function buildLampMeshes(scene, lamps, assets, glowTex, clampPointSize) {
   const meshes = [];
   for (const [list, geo] of [[classic, assets?.lamp_classic], [modern, assets?.lamp_modern]]) {
     if (!geo || !list.length) continue;
-    const mesh = new THREE.InstancedMesh(geo, mat, list.length);
-    list.forEach((l, i) => {
-      p.set(l.x, l.y, l.z);
-      q.setFromAxisAngle(up, l.yaw);
-      m.compose(p, q, one);
-      mesh.setMatrixAt(i, m);
-    });
-    mesh.castShadow = true;
-    mesh.name = 'street-lamps';
-    scene.add(mesh);
-    meshes.push(mesh);
+    // one mesh per block, so only the lamps near the camera are drawn
+    const blocks = new Map();
+    for (const l of list) {
+      const key = `${Math.floor(l.x / LAMP_BLOCK)}_${Math.floor(l.z / LAMP_BLOCK)}`;
+      if (!blocks.has(key)) blocks.set(key, []);
+      blocks.get(key).push(l);
+    }
+    for (const block of blocks.values()) {
+      const mesh = new THREE.InstancedMesh(geo, mat, block.length);
+      block.forEach((l, i) => {
+        p.set(l.x, l.y, l.z);
+        q.setFromAxisAngle(up, l.yaw);
+        m.compose(p, q, one);
+        mesh.setMatrixAt(i, m);
+      });
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.name = 'street-lamps';
+      mesh.layers.set(NO_MIRROR);
+      castUpToCascade(mesh, 1);
+      mesh.computeBoundingSphere();
+      scene.add(mesh);
+      meshes.push(mesh);
+    }
   }
   // glow at the lamp heads
   const pos = [];
@@ -138,7 +155,17 @@ export function buildLampMeshes(scene, lamps, assets, glowTex, clampPointSize) {
   points.name = 'lamp-glow';
   points.frustumCulled = false;
   scene.add(points);
-  return { meshes, points };
+  const last = new THREE.Vector3(1e9, 0, 0);
+  return {
+    meshes,
+    points,
+    /** hides the masts that are thinner than a pixel; their glow stays */
+    update(cam) {
+      if (last.distanceToSquared(cam) < 400) return;
+      last.copy(cam);
+      for (const mesh of meshes) mesh.visible = mesh.boundingSphere.distanceToPoint(cam) < 700;
+    },
+  };
 }
 
 /** top-down light-pool texture over the map extent */

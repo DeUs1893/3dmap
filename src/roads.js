@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getMapRect } from './geo.js';
+import { getMapRect, project } from './geo.js';
 import { groundY } from './terrain.js';
 import { projectRing, densifyPath, clipPathToRect } from './polyutil.js';
 import { weatherize } from './weather.js';
@@ -40,6 +40,10 @@ const BRIDGE_SIDE = new THREE.Color(0x5a5247);
 const PARAPET = new THREE.Color(0x6e6557);
 const PIER = new THREE.Color(0x55503f);
 const RAIL_COLOR = new THREE.Color(0x2e2f33);
+const BALLAST = new THREE.Color(0x6a6158);
+const RANK_TRAM = 8; // track set flush into the street
+const RANK_RAIL = 9; // ballasted railway track
+const MARKT = project(9.9289, 49.7941);
 
 // Asphalt grain, dashed center lines on major roads, edge lines and a light
 // curb seam - driven by aRoad = (meters along road, -1..1 across, rank).
@@ -104,7 +108,7 @@ function createRoadMaterial(tex) {
           vec3 c;
           if (rdCode < 0.5) { rdTexUv = rdUv / 4.0; c = texture2D(uAsA, rdTexUv).rgb * 1.15; rdNrm = texture2D(uAsN, rdTexUv); }
           else if (rdCode < 1.5) { rdTexUv = rdUv / 2.0; c = texture2D(uSeA, rdTexUv).rgb * vec3(1.06, 1.02, 0.96); rdNrm = texture2D(uSeN, rdTexUv); }
-          else { rdTexUv = rdUv / 1.8; c = texture2D(uSlA, rdTexUv).rgb * 0.92; rdNrm = texture2D(uSlN, rdTexUv); }
+          else { rdTexUv = rdUv / 1.8; c = texture2D(uSlA, rdTexUv).rgb * 0.55; rdNrm = texture2D(uSlN, rdTexUv); }
           diffuseColor.rgb = c;
         }` : ''}
         {
@@ -126,6 +130,28 @@ function createRoadMaterial(tex) {
               float cobble = 0.93 + 0.14 * roadHash(floor(vec2(u * 2.4, v * 8.0)) + 31.0);
               diffuseColor.rgb *= cobble;
             }
+          }
+          if (rank > 7.5) {
+            // rails as thin steel lines (aSurf.y = half ribbon width in meters)
+            float lat = abs(v) * vSurf.y;
+            float gauge = rank > 8.5 ? 0.74 : 0.5; // half gauge: standard / metre
+            float aa = max(fwidth(lat), 1e-4);
+            if (rank > 8.5) {
+              diffuseColor.rgb *= 0.8 + 0.4 * roadHash(floor(vec2(u * 5.0, v * 9.0)));
+              float su = fract(u / 0.6);
+              float sa = clamp(fwidth(u / 0.6), 1e-4, 1.0);
+              float sleeper = smoothstep(0.0, sa, su) * (1.0 - smoothstep(0.42, 0.42 + sa, su));
+              sleeper = mix(sleeper, 0.42, smoothstep(0.3, 0.8, sa)) * (1.0 - smoothstep(1.25 - aa, 1.25 + aa, lat));
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.19, 0.175), sleeper * 0.8);
+            }
+            float hw = 0.036;
+            float dr = abs(lat - gauge);
+            // keep the painted width when a rail gets thinner than a pixel
+            float cover = min(1.0, 2.0 * hw / aa);
+            float groove = (1.0 - smoothstep(hw * 2.0, hw * 2.0 + aa, dr)) * cover;
+            float rail = (1.0 - smoothstep(hw, hw + aa, dr)) * cover;
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.45, groove);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.3, 0.31), rail * 0.85);
           }
           if (rank < 6.5) {
             // lane markings matching the simulated lanes (vLane = lanes fwd,
@@ -172,7 +198,7 @@ function createRoadMaterial(tex) {
         }`
       );
   };
-  mat.customProgramCacheKey = () => `roads-${T ? 'tex' : 'proc'}-v2`;
+  mat.customProgramCacheKey = () => `roads-${T ? 'tex' : 'proc'}-v3`;
   // roads read as plowed: thinner, patchier snow than roofs and meadows
   return weatherize(mat, { snow: true, snowMul: 0.55, wet: true });
 }
@@ -386,7 +412,14 @@ export function buildRoads(roads, rails, tex = null) {
       const ys = rail.bridge
         ? pathHeights(pts, { bridge: true }).map((y) => y + 0.1)
         : pts.map((p) => groundY(p.x, p.y) + 0.5);
-      appendRibbon(arrays, pts, ys, rail.tram ? 2.5 : 3.2, RAIL_COLOR, false, 8);
+      if (rail.tram) {
+        // the track bed follows the street: setts in the old town, asphalt outside
+        const mid = pts[pts.length >> 1];
+        const setts = Math.hypot(mid.x - MARKT.x, mid.y - MARKT.z) < 750;
+        appendRibbon(arrays, pts, ys, 2.4, RAIL_COLOR, false, RANK_TRAM, NO_LANES, [setts ? 1 : 0, 1.2]);
+      } else {
+        appendRibbon(arrays, pts, ys, 3.6, BALLAST, false, RANK_RAIL, NO_LANES, [-1, 1.8]);
+      }
       if (rail.tram) tramPaths.push({ pts, ys });
     }
   }

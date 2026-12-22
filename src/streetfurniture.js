@@ -3,6 +3,8 @@
 // and parked cars filling the car parks. Everything is instanced and static;
 // each piece also registers a collision shape for the player's car.
 import * as THREE from 'three';
+import { castUpToCascade } from './lighting.js';
+import { NO_MIRROR } from './water.js';
 import { project } from './geo.js';
 import { groundY } from './terrain.js';
 import { projectRing, pointInRing, ringArea } from './polyutil.js';
@@ -79,6 +81,8 @@ function instanced(scene, geo, mat, list, name) {
   });
   mesh.castShadow = true;
   mesh.receiveShadow = true;
+  mesh.layers.set(NO_MIRROR);
+  castUpToCascade(mesh, 1);
   mesh.name = name;
   scene.add(mesh);
   return mesh;
@@ -236,6 +240,8 @@ export function buildParkedCars(scene, geos, vehicleMaterial, greens, world, blo
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.name = `parked-${t}`;
+    mesh.layers.set(NO_MIRROR);
+    castUpToCascade(mesh, 1);
     mesh.computeBoundingSphere();
     scene.add(mesh);
     chunks.push({ mesh, x: mesh.boundingSphere.center.x, z: mesh.boundingSphere.center.z });

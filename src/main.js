@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import './lighting.js'; // patches the shader chunks, before any material exists
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -9,7 +10,7 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 
 import { LANDMARKS, MAP_BBOX, ORIGIN } from './config.js';
 import { project } from './geo.js';
-import { findDuskMinutes } from './sun.js';
+import { findStartMinutes, setDayOfYear, getDayOfYear, dayLabel } from './sun.js';
 import { loadTerrainData, buildTerrainMesh, groundY } from './terrain.js';
 import { fetchOSM, parseOSM } from './osm.js';
 import { buildBuildings } from './buildings.js';
@@ -27,8 +28,10 @@ import { buildBusNetwork } from './sim/busnet.js';
 import { TrafficMap } from './sim/trafficmap.js';
 import { SimClient } from './sim/client.js';
 import { VehicleView, VehicleGlow, SignalView, RouteLine, TramView, PedView, lightUniforms } from './sim/render.js';
-import { prepareWater, waterUniforms } from './water.js';
+import { prepareWater, waterUniforms, NO_MIRROR } from './water.js';
 import { buildGreenery, treeUniforms } from './greenery.js';
+import { chunkMesh, ViewCull } from './chunks.js';
+import { loadHorizon } from './horizon.js';
 import { builtUpField } from './groundsurface.js';
 import { Atmosphere } from './sky.js';
 import { CameraRig } from './cameraRig.js';
@@ -91,7 +94,8 @@ async function boot() {
   $('app').appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 2, 30000);
+  const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 2, 60000);
+  camera.layers.enable(NO_MIRROR);
   camera.position.set(2400, 2800, 2600);
   camera.lookAt(0, 0, 0);
 
@@ -150,11 +154,13 @@ async function boot() {
     0.85
   );
   composer.addPass(bloom);
-  // cinematic grade: gentle saturation, warm shadow lift, vignette
+  // cinematic grade: gentle saturation, shadow lift (warm by day, cool at
+  // night), vignette
   const grade = new ShaderPass({
     uniforms: {
       tDiffuse: { value: null },
       uTexel: { value: new THREE.Vector2(1 / window.innerWidth, 1 / window.innerHeight) },
+      uNight: { value: 0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -166,6 +172,7 @@ async function boot() {
     fragmentShader: /* glsl */ `
       uniform sampler2D tDiffuse;
       uniform vec2 uTexel;
+      uniform float uNight;
       varying vec2 vUv;
       void main() {
         vec4 color = texture2D(tDiffuse, vUv);
@@ -178,7 +185,7 @@ async function boot() {
         color.rgb = max(color.rgb * 1.48 - nb * 0.12, 0.0);
         float l = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
         color.rgb = mix(vec3(l), color.rgb, 1.12);
-        color.rgb += vec3(0.014, 0.007, -0.004) * (1.0 - smoothstep(0.0, 0.35, l));
+        color.rgb += mix(vec3(0.007, 0.004, 0.0), vec3(0.0008, 0.0016, 0.004), uNight) * (1.0 - smoothstep(0.0, 0.35, l));
         float d = distance(vUv, vec2(0.5));
         color.rgb *= 1.0 - 0.3 * smoothstep(0.48, 0.86, d);
         gl_FragColor = color;
@@ -233,22 +240,24 @@ async function boot() {
   );
   const water = prepareWater(data.waterPolys, data.riverLines);
   const surfaceTex = await texPromise;
-  const { mesh: terrainMesh, bounds } = buildTerrainMesh(water.mask, surfaceTex, surfaceTex ? builtUpField(data.buildings) : null);
-  scene.add(terrainMesh);
+  const { mesh: terrainMesh, bounds } = buildTerrainMesh(water.shore, surfaceTex, surfaceTex ? builtUpField(data.buildings) : null);
+  scene.add(chunkMesh(terrainMesh, 500));
+  const horizon = await loadHorizon(import.meta.env.BASE_URL ?? './', bounds);
+  if (horizon) scene.add(horizon);
   scene.add(water.build());
   setProgress(0.58);
   await new Promise((r) => requestAnimationFrame(r));
 
   setStatus('Asphaltiere Straßen …');
   const { mesh: roadMesh, trafficPaths, tramPaths, statues } = buildRoads(data.roads, data.rails, surfaceTex);
-  scene.add(roadMesh);
+  scene.add(chunkMesh(roadMesh, 400));
   if (statues) scene.add(statues);
   setProgress(0.66);
   await new Promise((r) => requestAnimationFrame(r));
 
   setStatus('Pflanze Bäume …');
   const greenery = buildGreenery(data.greens, surfaceTex);
-  scene.add(greenery.mesh);
+  scene.add(chunkMesh(greenery.mesh, 500));
   setProgress(0.72);
   await new Promise((r) => requestAnimationFrame(r));
 
@@ -259,7 +268,7 @@ async function boot() {
   let buildingMaterial = null;
   if (lod2) {
     scene.add(lod2.mesh);
-    buildingMaterial = lod2.mesh.material;
+    buildingMaterial = lod2.material;
     buildingCount = lod2.count;
     setProgress(0.94);
   } else {
@@ -268,7 +277,7 @@ async function boot() {
     buildingCount = renderBuildings.length;
     setStatus(`Errichte ${renderBuildings.length.toLocaleString('de-DE')} Gebäude …`);
     const buildingMesh = await buildBuildings(renderBuildings, (f) => setProgress(0.72 + f * 0.22), surfaceTex);
-    scene.add(buildingMesh);
+    scene.add(chunkMesh(buildingMesh, 300));
     buildingMaterial = buildingMesh.material;
   }
 
@@ -278,7 +287,10 @@ async function boot() {
   // living city: a microscopic traffic simulation on the real lane network
   // (worker thread), plus pedestrians on the footway graph
   setStatus('Belebe die Stadt: Spurnetz, Ampeln, Routen …');
-  const duskMinutes = findDuskMinutes(ORIGIN.lat, ORIGIN.lon);
+  // a shared link carries its day of the year (older links have none)
+  const sharedDay = location.hash.match(/#v=[^|]+\|[^|]+\|\d+\|(\d+)/);
+  if (sharedDay) setDayOfYear(Number(sharedDay[1]));
+  const startMinutes = findStartMinutes(ORIGIN.lat, ORIGIN.lon);
   const roadNet = buildRoadNetwork(data, groundY);
   // streetscape on the same geometry the cars drive on
   const sidewalks = buildSidewalks(roadNet, groundY);
@@ -286,10 +298,14 @@ async function boot() {
   sidewalkMesh.receiveShadow = true;
   sidewalkMesh.castShadow = false;
   sidewalkMesh.name = 'sidewalks';
-  scene.add(sidewalkMesh);
+  const noMirror = (group) => {
+    group.traverse((o) => o.layers.set(NO_MIRROR));
+    return group;
+  };
+  scene.add(noMirror(chunkMesh(sidewalkMesh, 400)));
   const markings = buildMarkings(roadNet);
   receiveLampLight(markings.mesh.material);
-  scene.add(markings.mesh);
+  scene.add(noMirror(chunkMesh(markings.mesh, 400)));
   console.info(`[street] Gehwege mit ${sidewalks.corners} Eckausrundungen, ${markings.zebras} Zebrastreifen, ${markings.stops} Haltelinien`);
   console.info(
     `[sim] ${roadNet.dirlinks.length} Fahrstreifen-Abschnitte, ${roadNet.connectors.length} Abbiegepfade, ` +
@@ -329,7 +345,6 @@ async function boot() {
       spots.push({ x: s.x, y: groundY(s.x, s.z), z: s.z, kind: s.small ? 0 : kind, scale });
     }
     forest = new Forest(scene, treeModels, spots);
-    forest.update(camera.position);
     console.info(`[trees] ${spots.length} Bäume (${surveyed} aus OSM)`);
   } else {
     simpleTrees = greenery.buildSimpleTrees();
@@ -384,7 +399,7 @@ async function boot() {
   );
   const peakVehicles = isMobile ? 280 : 900;
   const peakPeds = isMobile ? 600 : 2600;
-  const sim = new SimClient(roadNet, { minutes: duskMinutes, peakVehicles, peakPeds, seed: 20261004, tramNet, pedNet, busNet });
+  const sim = new SimClient(roadNet, { minutes: startMinutes, peakVehicles, peakPeds, seed: 20261004, tramNet, pedNet, busNet });
   const tramView = new TramView(scene, tramNet.services, 80, assets);
   const pedView = new PedView(scene, Math.round(peakPeds * 1.4));
   const vehicles = new VehicleView(scene, Math.round(peakVehicles * 1.6), assets);
@@ -411,9 +426,8 @@ async function boot() {
   });
   await Promise.race([sim.ready, new Promise((r) => setTimeout(r, 12000))]);
 
-  const atmosphere = new Atmosphere(scene, renderer);
+  const atmosphere = new Atmosphere(scene, renderer, isMobile ? { cascades: 2, mapSize: 2048, groundY } : { groundY });
   if (isMobile) {
-    atmosphere.sun.shadow.mapSize.set(2048, 2048);
     waterUniforms.u_reflStrength.value = 0; // planar reflection pass off by default
   }
   atmosphere.registerLampMaterial(lamps.points.material, 0.9);
@@ -494,9 +508,18 @@ async function boot() {
   window.addEventListener('pointerup', () => (dragging = false));
   slider.addEventListener('input', (e) => applyClock(Number(e.target.value)));
   slider.addEventListener('change', (e) => sim.setClock(Number(e.target.value)));
-  slider.value = String(duskMinutes);
-  applyClock(duskMinutes);
-  let lastClock = duskMinutes;
+  slider.value = String(startMinutes);
+  applyClock(startMinutes);
+  let lastClock = startMinutes;
+
+  const daySlider = $('day-slider');
+  daySlider.value = String(getDayOfYear());
+  $('day-label').textContent = dayLabel();
+  daySlider.addEventListener('input', (e) => {
+    setDayOfYear(Number(e.target.value));
+    $('day-label').textContent = dayLabel();
+    applyClock(Number(slider.value));
+  });
 
   // ---------- simulation speed ----------
   const speedBtns = [...document.querySelectorAll('.sim-speed button')];
@@ -697,7 +720,7 @@ async function boot() {
     const c = camera.position;
     const t = rig.orbit.target;
     const f = (v) => Math.round(v * 10) / 10;
-    const hash = `#v=${f(c.x)},${f(c.y)},${f(c.z)}|${f(t.x)},${f(t.y)},${f(t.z)}|${slider.value}`;
+    const hash = `#v=${f(c.x)},${f(c.y)},${f(c.z)}|${f(t.x)},${f(t.y)},${f(t.z)}|${slider.value}|${getDayOfYear()}`;
     history.replaceState(null, '', hash);
     try {
       await navigator.clipboard.writeText(location.href);
@@ -999,6 +1022,7 @@ async function boot() {
   }
 
   const raycaster = new THREE.Raycaster();
+  raycaster.layers.enableAll();
   const ndc = new THREE.Vector2();
   let downAt = null;
   renderer.domElement.addEventListener('pointerdown', (e) => (downAt = { x: e.clientX, y: e.clientY }));
@@ -1346,23 +1370,26 @@ async function boot() {
   });
   let frame = 0;
   let lastAzimuth = 1e9;
+  const view = new ViewCull();
   function tick() {
     const dt = Math.min(clock.getDelta(), 0.1);
     frame++;
     rig.update(dt);
     driveTick(dt);
     tour.update(dt);
-    atmosphere.track(rig.orbit.target);
+    camera.updateMatrixWorld();
+    view.update(camera);
+    atmosphere.track(camera);
     atmosphere.updateEnvironment();
     // ---- simulation ----
     sim.tick(dt);
     const simFrame = sim.takeFrame();
     if (simFrame) {
-      vehicles.update(simFrame, camera.position);
+      vehicles.update(simFrame, camera.position, view);
       vehicleGlow.update(simFrame);
       signalView.update(simFrame.signals);
       tramView.update(simFrame.trams);
-      pedView.update(simFrame.peds);
+      pedView.update(simFrame.peds, view);
       if (simFrame.cong) trafficMap.update(simFrame.cong);
       if (simFrame.kpi && hudFrame % 10 === 0) updateKpis(simFrame.kpi);
       updateSimHud(simFrame);
@@ -1372,12 +1399,14 @@ async function boot() {
         slider.value = String(Math.round(simFrame.minutes));
       }
     }
+    grade.uniforms.uNight.value = THREE.MathUtils.smoothstep(atmosphere.time, 0.25, 0.75);
     lightUniforms.uNight.value = THREE.MathUtils.smoothstep(atmosphere.time, 0.3, 0.62);
     lampUniforms.uLampNight.value = THREE.MathUtils.smoothstep(atmosphere.time, 0.36, 0.7);
     lightUniforms.uBlink.value = performance.now() % 760 < 400 ? 1 : 0;
     followTick();
     treeUniforms.uTime.value = clock.elapsedTime;
-    forest?.update(camera.position);
+    forest?.update(camera, view);
+    lamps.update(camera.position);
     parked?.update(camera.position);
     bells.update();
     waterUniforms.u_time.value += dt;

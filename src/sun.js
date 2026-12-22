@@ -33,18 +33,47 @@ export function sunPosition(date, latDeg, lonDeg) {
   return { azimuth, elevation: elevation / rad };
 }
 
-// Date object for "today at N minutes after local midnight"
-export function dateAtMinutes(minutes) {
-  const d = new Date();
-  d.setHours(0, Math.round(minutes), 0, 0);
-  return d;
+// The map shows a day of the year the viewer picks, not today: in December the
+// noon sun over Würzburg stands at 17°, which left the city in dusk light.
+const YEAR = 2026;
+export const DEFAULT_DAY = 172; // 21 June
+let dayOfYear = DEFAULT_DAY;
+
+/** @param {number} day 1 … 365 */
+export function setDayOfYear(day) {
+  dayOfYear = Math.min(365, Math.max(1, Math.round(day)));
 }
 
-// A pleasant default: ~20 minutes before sunset (fallback: 19:00)
-export function findDuskMinutes(latDeg, lonDeg) {
-  for (let m = 11 * 60; m < 24 * 60; m += 5) {
+export function getDayOfYear() {
+  return dayOfYear;
+}
+
+/** e.g. "21. Juni" */
+export function dayLabel(day = dayOfYear) {
+  return new Date(Date.UTC(YEAR, 0, day)).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+}
+
+// EU rule: summer time from the last Sunday of March to the last Sunday of October
+function lastSunday(month) {
+  const d = new Date(Date.UTC(YEAR, month + 1, 0));
+  return Date.UTC(YEAR, month, d.getUTCDate() - d.getUTCDay());
+}
+const DST_START = lastSunday(2);
+const DST_END = lastSunday(9);
+
+// Date object for "N minutes after midnight in Würzburg on the chosen day",
+// independent of the viewer's own time zone
+export function dateAtMinutes(minutes) {
+  const midnight = Date.UTC(YEAR, 0, dayOfYear);
+  const offset = midnight >= DST_START && midnight < DST_END ? 120 : 60;
+  return new Date(midnight + (Math.round(minutes) - offset) * 60000);
+}
+
+// A pleasant start: long light in the late afternoon, well before dusk
+export function findStartMinutes(latDeg, lonDeg) {
+  for (let m = 12 * 60; m < 24 * 60; m += 5) {
     const { elevation } = sunPosition(dateAtMinutes(m), latDeg, lonDeg);
-    if (elevation < 4) return Math.max(0, m - 20);
+    if (elevation < 24) return m;
   }
-  return 19 * 60;
+  return 17 * 60;
 }

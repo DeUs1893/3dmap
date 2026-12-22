@@ -2,6 +2,8 @@
 // brake lights, indicators and headlights, traffic-light heads that show
 // the simulated phases, and a route ribbon for the inspected vehicle.
 import * as THREE from 'three';
+import { castUpToCascade } from '../lighting.js';
+import { NO_MIRROR } from '../water.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { samplePose } from './geom.js';
@@ -235,6 +237,9 @@ const tmpS = new THREE.Vector3();
 const tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
 const tmpC = new THREE.Color();
 
+// cars and people just outside the picture still throw shadows into it
+const VIEW_MARGIN = 40;
+
 /** instanced vehicles fed from the worker's pose buffers */
 export class VehicleView {
   constructor(scene, capacity = 1600, assets = null) {
@@ -259,6 +264,7 @@ export class VehicleView {
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       mesh.name = `vehicles-${t}`;
+      castUpToCascade(mesh, 1);
       mesh.userData.ids = new Int32Array(capacity);
       scene.add(mesh);
       return mesh;
@@ -271,7 +277,7 @@ export class VehicleView {
   }
 
   /** consume a worker frame */
-  update(frame, cam = null) {
+  update(frame, cam = null, view = null) {
     const counts = this.meshes.map(() => 0);
     const { cars, ids, count } = frame;
     const LOD_D2 = 70 * 70;
@@ -281,6 +287,8 @@ export class VehicleView {
       const o = i * 8;
       const typeSeed = cars[o + 5];
       const type = Math.min(3, Math.floor(typeSeed));
+      this.byId.set(ids[i], { x: cars[o], y: cars[o + 1], z: cars[o + 2], yaw: cars[o + 3], type });
+      if (view && !view.sees(cars[o], cars[o + 1], cars[o + 2], VIEW_MARGIN)) continue;
       let model = this.models ? modelFor(type, typeSeed - type) : type;
       if (farOffset && cam) {
         const dx = cars[o] - cam.x;
@@ -309,7 +317,6 @@ export class VehicleView {
       st.array[k * 2] = flags & 7;
       st.array[k * 2 + 1] = cars[o + 7];
       mesh.userData.ids[k] = ids[i];
-      this.byId.set(ids[i], { x: cars[o], y: cars[o + 1], z: cars[o + 2], yaw: cars[o + 3], type });
     }
     for (let t = 0; t < this.meshes.length; t++) {
       const mesh = this.meshes[t];
@@ -696,6 +703,8 @@ export class PedView {
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     mesh.name = 'pedestrians';
+    mesh.layers.set(NO_MIRROR);
+    castUpToCascade(mesh, 1);
     mesh.userData.ids = new Int32Array(capacity);
     scene.add(mesh);
     this.mesh = mesh;
@@ -707,15 +716,18 @@ export class PedView {
     this.mesh.visible = v;
   }
 
-  update(f) {
+  update(f, view = null) {
     if (!f) return;
     const { buf, ids, count } = f;
     const n = Math.min(count, this.capacity);
+    let k = 0;
     const mesh = this.mesh;
     const a = this.anim.array;
     this.byId.clear();
     for (let i = 0; i < n; i++) {
       const o = i * 8;
+      this.byId.set(ids[i], { x: buf[o], y: buf[o + 1], z: buf[o + 2], yaw: buf[o + 3] });
+      if (view && !view.sees(buf[o], buf[o + 1], buf[o + 2], VIEW_MARGIN)) continue;
       const seed = buf[o + 6];
       const tall = 0.88 + (seed * 9.7 % 1) * 0.22;
       tmpP.set(buf[o], buf[o + 1], buf[o + 2]);
@@ -723,16 +735,15 @@ export class PedView {
       tmpQ.setFromEuler(tmpE);
       tmpS.set(tall * 0.97, tall, tall * 0.97);
       tmpM.compose(tmpP, tmpQ, tmpS);
-      mesh.setMatrixAt(i, tmpM);
-      mesh.setColorAt(i, TOPS[Math.floor(seed * TOPS.length) % TOPS.length]);
-      a[i * 4] = buf[o + 4];
-      a[i * 4 + 1] = buf[o + 5];
-      a[i * 4 + 2] = seed;
-      a[i * 4 + 3] = buf[o + 7];
-      mesh.userData.ids[i] = ids[i];
-      this.byId.set(ids[i], { x: buf[o], y: buf[o + 1], z: buf[o + 2], yaw: buf[o + 3] });
+      mesh.setMatrixAt(k, tmpM);
+      mesh.setColorAt(k, TOPS[Math.floor(seed * TOPS.length) % TOPS.length]);
+      a[k * 4] = buf[o + 4];
+      a[k * 4 + 1] = buf[o + 5];
+      a[k * 4 + 2] = seed;
+      a[k * 4 + 3] = buf[o + 7];
+      mesh.userData.ids[k++] = ids[i];
     }
-    mesh.count = n;
+    mesh.count = k;
     mesh.instanceMatrix.needsUpdate = true;
     mesh.instanceColor.needsUpdate = true;
     this.anim.needsUpdate = true;
@@ -818,6 +829,8 @@ export class SignalView {
     mesh.count = heads.length;
     mesh.castShadow = true;
     mesh.name = 'signals';
+    mesh.layers.set(NO_MIRROR);
+    castUpToCascade(mesh, 1);
     scene.add(mesh);
     this.mesh = mesh;
     this.state = state;
