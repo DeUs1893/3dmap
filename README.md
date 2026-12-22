@@ -60,12 +60,16 @@ tools/blender/           Asset-Fabrik für Blender (Fahrzeuge, Tram, Laternen, A
 src/
   config.js     Kartenausschnitt, Landmarken, Overpass-Endpoints
   geo.js        Lokale Meter-Projektion
-  terrain.js    Heightmap-Sampling + Geländemesh
+  terrain.js    Höhendaten laden, groundY() für alles, was auf dem Boden steht
+  groundfield.js  Höhenfeld (2 m): Vermessung, Ufer, eingeebnete Straßen und Wege
+  terrainmesh.js  Geländekacheln in drei Feinheiten rund um die Kamera
+  landuse.js    Wiese, Wald, Weinberg, Platz … als Raster für den Boden-Shader
   osm.js        Overpass-Fetch (Fallback-Server, IndexedDB-Cache) + Parsing
   buildings.js  Extrudierte Gebäude, Fenster-Shader, Landmark-Floodlight
+  roofdetails.js  Dachüberstände und Schornsteine für die amtlichen Gebäude
   roads.js      Straßenbänder aufs Gelände drapiert, Brücken mit Seitenwänden
   water.js      Main: Wasserspiegel, Flussbett-Absenkung, Wellen-Shader
-  greenery.js   Grünflächen, Standorte der gestreuten Bäume
+  greenery.js   Standorte der gestreuten Bäume
   trees.js      Bäume: Modelle, Fernstufen, Jahreszeiten, Baumkataster
   dop.js        Amtliches Luftbild als Farbe für Boden und Dächer
   lights.js     Straßenlaternen + animierte Autolichter

@@ -11,7 +11,7 @@ Mit dem Nutzer Deutsch sprechen. Das Repo ist öffentlich: keine Zugangsdaten, p
 npm install
 npm run dev          # http://localhost:5173
 npm run build
-npm test             # Smoke-Tests (Gelände, Geometrie, Kollision)
+npm test             # Smoke-Tests (Gelände, Geometrie, Kollision) und test/ground.mjs (Straßen liegen im Gelände)
 npm run test:sim     # 10 min Berufsverkehr ab 8 Uhr, headless
 ```
 
@@ -32,6 +32,9 @@ npm run test:sim     # 10 min Berufsverkehr ab 8 Uhr, headless
 - `src/lighting.js`: ersetzt Teile der Three.js-Shader-Chunks für alle Materialien: Sonnenschatten in drei Kaskaden und Dunst mit Höhenabnahme. Muss vor dem ersten Material geladen sein. Nach einem Three.js-Update prüfen, ob die Chunks noch passen (der Import wirft sonst).
 - `src/skymodel.js`, `src/sky.js`: Himmelsfarbe aus Rayleigh-, Mie- und Ozonstreuung als kleine Tabelle, neu berechnet bei Sonnenbewegung. Stadtlichter und Belichtung kommen aus den Keyframes in `sky.js`.
 - `src/chunks.js`: `chunkMesh` teilt statische Ebenen in Blöcke, `ViewCull` filtert Instanzen nach Sichtfeld. `src/horizon.js`: Umland bis 24 km.
+- `src/groundfield.js`: **der Boden**. Ein Höhenfeld (2 m), in das Ufer und alle Straßen, Wege und Gleise eingeebnet sind; `groundY()` liest es. Fahrbahnen liegen nur `ROAD_LIFT` (4 cm, `roadlayout.js`) darüber. Nichts mehr mit eigenem Abstand auf das Gelände legen. `prepareGround()` muss vor allem laufen, was `groundY()` benutzt (außer `water.js`).
+- `src/terrainmesh.js`: Kacheln mit 2, 4 und 8 m Raster je nach Entfernung. Unter Straßen taucht das Gelände etwas ab, damit grobe Dreiecke nicht durch die Fahrbahn stoßen. `src/landuse.js`: Flächenarten als Raster (1 Byte je m²), das der Boden-Shader nachschlägt.
+- `src/lod2.js`: `layoutFacades` teilt jede Wand in ganze Fensterachsen, das Raster steckt in `aEdge` (bei Dächern sind es Abstände zu den Dachkanten). `src/roofdetails.js`: Dachüberstände und Schornsteine.
 - `src/sun.js`: Tag im Jahr (Standard 21. Juni, Regler in den Einstellungen, vierter Wert im Teilen-Link), immer in deutscher Ortszeit.
 - `src/dop.js`: Luftbild als Farbe für den Boden (Dächer bekommen nur eine Farbe je Gebäude, das Foto selbst wirkt dort matschig); nah liefern die Kacheln nur noch die Struktur. Muss vor den Materialien geladen sein.
 - `src/trees.js`: Blender-Bäume mit drei Entfernungsstufen, Jahreszeiten (`treeSeason`) und Baumkataster. Schnee entlaubt die Bäume. `greenery.js` liefert die Standorte und einfache Ersatzbäume.
@@ -59,7 +62,7 @@ blender -b --factory-startup --python tools/blender/build_trees.py -- public/mod
   - `street-looks.mjs <outDir> <prefix> [Straße…]`
   - `facade-closeups.mjs <outDir> <prefix> [Minuten] [Straße…]`
 - `tools/screenshot.mjs` nutzt Software-Rendering und eine synthetische Stadt, taugt also nicht zur Beurteilung des Aussehens.
-- Hooks im Browser: `__APP_READY`, `__teleport(cx,cy,cz,tx,ty,tz)`, `__weather(mode)`, `__sim`, `__geo`, `__passes`, `__drive`.
+- Hooks im Browser: `__APP_READY`, `__teleport(cx,cy,cz,tx,ty,tz)`, `__weather(mode)`, `__sim`, `__geo`, `__passes`, `__drive`, `__forest`, `__terrain` (`update(pos, true)` baut alle Kacheln sofort).
 - Kameras über `__sim.net` oder `__sim.pedNet` an benannten Hauptstraßen platzieren (z. B. Röntgenring, Ludwigkai). Über Längen-/Breitengrad landet man leicht in Häusern.
 - In ausgeblendeten Browserfenstern pausiert `requestAnimationFrame`; der Start bleibt dann bei „Verarbeite Stadtdaten“ stehen. Bei gesperrtem Bildschirm drosselt Windows auf etwa 10 fps. Dann statt fps die Dauer von `composer.render()` mit `readPixels` messen.
 
@@ -76,11 +79,12 @@ blender -b --factory-startup --python tools/blender/build_trees.py -- public/mod
 - Simulationsergebnisse streuen stark je nach Seed. Änderungen mit mindestens 3–4 Seeds vergleichen.
 - Verworfen: eine „Höflichkeitsregel“, nach der Wartende den Querstrom anhalten. Sie verdoppelte die Zahl der Hängenbleiber.
 - `src/main.js` hat unter Windows CRLF-Zeilenenden (im Repo LF); Patch-Skripte müssen das berücksichtigen.
-- Das Geländematerial belegt mit Luftbild alle 16 Textureinheiten. Für eine weitere Textur erst zwei zusammenlegen.
+- Die Bodentexturen liegen in zwei Array-Texturen (`GROUND_LAYERS` in `textures.js`), weil sonst die 16 Textureinheiten nicht reichen.
 - Der GTAO-Pass zeichnet mit einem einzigen Ersatzmaterial. Ausschnitte wie die Blätter muss es selbst kennen (`patchNormalPass`), sonst dunkeln Rechtecke ab.
 
 ## Offen
 
+- Häuser: Gauben, Balkone, Wahrzeichen als eigene Modelle.
 - Straßenraum: Bordsteinabsenkungen, Bänke und Poller (fehlen in den OSM-Daten), durchsichtiges Glas am Bushäuschen.
 - Verkehr: Radfahrer, Überlappung von Tram und Autos auf gemeinsamer Fahrbahn, Staus um Berliner Platz und Haugerring.
 - Echter Szenario-Vergleich: zwei Läufe zur gleichen Uhrzeit. Der heutige Referenzvergleich vermischt den Effekt mit Nachfrageänderungen.

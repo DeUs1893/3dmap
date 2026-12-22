@@ -326,7 +326,8 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
         const y = pos[topIdx + 1];
         const z = pos[topIdx + 2];
         arrays.edge[pos.length / 3] = arrays.edge[pos.length / 3 + 1] = 1;
-        pos.push(x, y, z, x, y - 0.8, z);
+        // starts just below the surface, or it shows as a dark seam where two roads overlap
+        pos.push(x, y - 0.035, z, x, y - 0.8, z);
         col.push(
           SKIRT.r, SKIRT.g, SKIRT.b,
           SKIRT.r * 0.6, SKIRT.g * 0.6, SKIRT.b * 0.6
@@ -337,7 +338,9 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
       }
       for (let i = 0; i < n - 1; i++) {
         const a = s0 + i * 2;
-        idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+        // front faces look outwards: seen from behind, ambient occlusion turns them black
+        if (side === 0) idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        else idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
       }
     }
   }
