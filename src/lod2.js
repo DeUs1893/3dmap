@@ -7,13 +7,22 @@ import { LANDMARKS } from './config.js';
 import { project, hash01 } from './geo.js';
 import { groundY } from './terrain.js';
 import { chunkMesh } from './chunks.js';
-import { createBuildingMaterial, isStone, windowsAllowed } from './buildings.js';
+import { createBuildingMaterial, isStone, windowsAllowed, colorFromTag, tameColor } from './buildings.js';
 import { projectRing, pointInRing } from './polyutil.js';
 import { dopAlbedo } from './dop.js';
+import { ROAD_LIFT } from './roadlayout.js';
+import { RoofDetails } from './roofdetails.js';
+import { bridgeBuildings } from './bridges.js';
 
-const WALL_PALETTE = [0xc9b896, 0xbfae90, 0xd2c2a4, 0xb3a288, 0xc4ad9d, 0xa9ab97, 0xcbb6a8, 0xbdb09a].map(
-  (c) => new THREE.Color(c)
-);
+// plaster colors: warm and varied in the old town, mostly pale further out
+const toColors = (list) => list.map((c) => new THREE.Color(c));
+const OLD_TOWN = toColors([
+  0xd6bd92, 0xddd0b4, 0xe2ddd0, 0xd3ad98, 0xc6a48e, 0xdfd0a6, 0xc9c5bb, 0xcbbb9c, 0xbcc0a6, 0xb4b7b4, 0xc99f80, 0xe0d4b0, 0xdbbfa8, 0xbbad94,
+]);
+const OUTER = toColors([
+  0xe2dfd8, 0xdcd6c8, 0xcfcabe, 0xe0d5b8, 0xcdc4b4, 0xc9cac6, 0xd8c3b0, 0xb7b7b2, 0xe6e2da, 0xd5c8a6, 0xc6b096, 0xd9d9d2, 0xaeb2a6, 0xccb9ac,
+]);
+const RUBBLE = new THREE.Color(0xa09079); // free-standing walls: limestone and sandstone
 const ROOF_PALETTE = [0x9a5743, 0x8d4f3d, 0xa05f48, 0x86503f, 0x6e4636, 0x7a5a48, 0x5f5d63].map(
   (c) => new THREE.Color(c)
 );
@@ -27,7 +36,8 @@ function buildTypeIndex(osmBuildings) {
   const cells = new Map();
   const entries = [];
   for (const b of osmBuildings) {
-    if (!b.type || b.type === 'yes') continue;
+    const typed = b.type && b.type !== 'yes';
+    if (!typed && !b.wallColor) continue;
     const ring = projectRing(b.outer);
     if (ring.length < 3) continue;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -35,7 +45,7 @@ function buildTypeIndex(osmBuildings) {
       minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
       minZ = Math.min(minZ, v.y); maxZ = Math.max(maxZ, v.y);
     }
-    const idx = entries.push({ ring, minX, maxX, minZ, maxZ, type: b.type }) - 1;
+    const idx = entries.push({ ring, minX, maxX, minZ, maxZ, type: typed ? b.type : null, wallColor: b.wallColor }) - 1;
     for (let cx = Math.floor(minX / CELL); cx <= Math.floor(maxX / CELL); cx++) {
       for (let cz = Math.floor(minZ / CELL); cz <= Math.floor(maxZ / CELL); cz++) {
         const key = `${cx}_${cz}`;
@@ -50,89 +60,137 @@ function buildTypeIndex(osmBuildings) {
     for (const i of bucket) {
       const e = entries[i];
       if (x >= e.minX && x <= e.maxX && z >= e.minZ && z <= e.maxZ && pointInRing(x, z, e.ring)) {
-        return e.type;
+        return e;
       }
     }
     return null;
   };
 }
 
-// Window-grid u for wall triangles: meters along the wall's horizontal
-// tangent. Triangles are grouped into facades (same tangent + same plane),
-// and each facade's grid is centered on it, so window columns never get cut
-// at the corners. The tangent sign is canonicalized so mixed source winding
-// can't mirror the grid between the two triangles of one facade, and the
-// small building-local values keep float precision (the old world-space u
-// flickered at window edges).
-const WIN_CELL = 2.7; // must match the facade shader's column width
-function rebaseWallU(pos, win, flag, start, count, cx, cz) {
-  const tris = []; // [t, angle, plane]
-  for (let t = start; t + 2 < start + count; t += 3) {
+// Lays out the window grid of every facade of a building. Wall triangles are
+// grouped into facades (same tangent, same plane, no gap between them); u then
+// runs in meters from the facade's left end, and the facade gets a whole number
+// of bays between two solid corners. The tangent sign is canonicalized so mixed
+// source winding can't mirror the grid between the two triangles of one facade,
+// and the small building-local values keep float precision.
+//
+// Written per vertex of a facade: edge = (length, bay width, storey height, eaves
+// height of this facade), extra.w = 1 + height of its foot, 0 = no windows.
+const CORNER = 0.35; // m of solid wall at least at both ends
+function layoutFacades(pos, win, edge, extra, flag, b, { wide, spacing, storey, windows }) {
+  const { cx, cz } = b;
+  const tris = [];
+  for (let t = b.s; t + 2 < b.s + b.n; t += 3) {
     if (!flag[t]) continue;
-    const a = t * 3;
-    const ux = pos[a + 3] - pos[a], uy = pos[a + 4] - pos[a + 1], uz = pos[a + 5] - pos[a + 2];
-    const vx = pos[a + 6] - pos[a], vy = pos[a + 7] - pos[a + 1], vz = pos[a + 8] - pos[a + 2];
-    const nx = uy * vz - uz * vy;
-    const nz = ux * vy - uy * vx;
-    let tx = -nz;
-    let tz = nx;
-    const len = Math.hypot(tx, tz);
-    if (len < 1e-6) {
-      tx = 1;
-      tz = 0;
-    } else {
-      tx /= len;
-      tz /= len;
+    // Tangent = the widest horizontal span of the triangle. The normal of a long
+    // sliver is mostly rounding noise and would put it on a facade of its own.
+    let tx = 1;
+    let tz = 0;
+    let span = 0;
+    for (let k = 0; k < 3; k++) {
+      const p = (t + k) * 3;
+      const q = (t + ((k + 1) % 3)) * 3;
+      const dx = pos[q] - pos[p];
+      const dz = pos[q + 2] - pos[p + 2];
+      const len = Math.hypot(dx, dz);
+      if (len > span) [span, tx, tz] = [len, dx / len, dz / len];
     }
     if (tx < -1e-4 || (Math.abs(tx) <= 1e-4 && tz < 0)) {
       tx = -tx;
       tz = -tz;
     }
-    const plane = (pos[a] - cx) * tz - (pos[a + 2] - cz) * tx;
-    tris.push({ t, tx, tz, angle: Math.atan2(tz, tx), plane });
+    tris.push({ t, tx, tz, span, angle: Math.atan2(tz, tx), plane: 0 });
   }
-  // Facades = clusters with tolerance (2° / 0.3 m), not rounded bins: nearly
+  // Facades = clusters with tolerance (5° / 0.3 m), not rounded bins: nearly
   // coincident duplicate surfaces in the source data must land in the same
   // facade, or their differing grids z-fight into visible speckle.
   const facades = [];
   tris.sort((p, q) => p.angle - q.angle);
   let i0 = 0;
   for (let i = 1; i <= tris.length; i++) {
-    if (i < tris.length && tris[i].angle - tris[i - 1].angle < 0.035) continue;
-    const group = tris.slice(i0, i).sort((p, q) => p.plane - q.plane);
+    if (i < tris.length && tris[i].angle - tris[i0].angle < 0.087) continue;
+    const group = tris.slice(i0, i);
+    const [tx, tz] = meanTangent(group);
+    for (const g of group) g.plane = (pos[g.t * 3] - cx) * tz - (pos[g.t * 3 + 2] - cz) * tx;
+    group.sort((p, q) => p.plane - q.plane);
     let j0 = 0;
     for (let j = 1; j <= group.length; j++) {
       if (j < group.length && group[j].plane - group[j - 1].plane < 0.3) continue;
-      facades.push(group.slice(j0, j));
+      splitGaps(group.slice(j0, j), pos, win, cx, cz, facades);
       j0 = j;
     }
     i0 = i;
   }
-  for (const facade of facades) {
-    // one shared tangent per facade: 0.1 m quantization tilts the individual
-    // triangles slightly, which would offset the grid along their diagonal
-    let tx = 0;
-    let tz = 0;
-    for (const f of facade) {
-      tx += f.tx;
-      tz += f.tz;
-    }
-    const tl = Math.hypot(tx, tz) || 1;
-    tx /= tl;
-    tz /= tl;
-    let min = Infinity;
-    let max = -Infinity;
-    for (const { t } of facade) {
-      for (let k = 0; k < 3; k++) {
-        const i = t + k;
-        const u = (pos[i * 3] - cx) * tx + (pos[i * 3 + 2] - cz) * tz;
-        win[i * 2] = u;
-        if (u < min) min = u;
-        if (u > max) max = u;
+  // round towers and bays: most of the wall is in narrow strips, one window each
+  const length = (f) => f.max - f.min;
+  const total = facades.reduce((s, f) => s + length(f), 0);
+  const strips = facades.reduce((s, f) => s + (length(f) < 2.7 ? length(f) : 0), 0) > total * 0.6;
+
+  for (const f of facades) {
+    const len = length(f);
+    let foot = Infinity;
+    let left = -Infinity;
+    let right = -Infinity;
+    for (const { t } of f.tris) {
+      for (let i = t; i < t + 3; i++) {
+        win[i * 2] -= f.min;
+        const u = win[i * 2];
+        const v = win[i * 2 + 1];
+        foot = Math.min(foot, v);
+        if (u < 0.25) left = Math.max(left, v);
+        if (u > len - 0.25) right = Math.max(right, v);
       }
     }
-    const shift = min + ((max - min) % WIN_CELL) / 2;
-    for (const { t } of facade) for (let k = 0; k < 3; k++) win[(t + k) * 2] -= shift;
+    const eave = Math.min(left, right); // gables rise above it
+    const narrowest = strips ? 1.6 : wide ? 2.9 : 2.2;
+    let bay = len;
+    if (!strips || len > 3) {
+      const count = Math.max(1, Math.round((len - 2 * CORNER) / spacing));
+      bay = Math.max(1.9, (len - 2 * CORNER) / count);
+    }
+    const open = windows && len >= narrowest && eave - foot > 2.4;
+    const e = [len, bay, storey, eave].map(toHalf);
+    for (const { t } of f.tris) {
+      for (let i = t; i < t + 3; i++) {
+        edge.set(e, i * 4);
+        extra[i * 4 + 3] = open ? 1 + Math.max(0, foot) : 0;
+      }
+    }
+  }
+}
+
+// one shared tangent per facade, long triangles count most: 0.1 m quantization
+// tilts the individual ones slightly, which would offset the grid along their diagonal
+function meanTangent(group) {
+  let tx = 0;
+  let tz = 0;
+  for (const f of group) {
+    tx += f.tx * f.span * f.span;
+    tz += f.tz * f.span * f.span;
+  }
+  const len = Math.hypot(tx, tz);
+  return len > 0 ? [tx / len, tz / len] : [1, 0];
+}
+
+// walls in one plane but apart from each other (two wings) are separate facades
+function splitGaps(group, pos, win, cx, cz, out) {
+  const [tx, tz] = meanTangent(group);
+  for (const f of group) {
+    f.min = Infinity;
+    f.max = -Infinity;
+    for (let i = f.t; i < f.t + 3; i++) {
+      const u = (pos[i * 3] - cx) * tx + (pos[i * 3 + 2] - cz) * tz;
+      win[i * 2] = u;
+      f.min = Math.min(f.min, u);
+      f.max = Math.max(f.max, u);
+    }
+  }
+  group.sort((p, q) => p.min - q.min);
+  let cur = null;
+  for (const f of group) {
+    if (!cur || f.min > cur.max + 0.15) out.push((cur = { tris: [], min: f.min, max: f.max }));
+    cur.tris.push(f);
+    cur.max = Math.max(cur.max, f.max);
   }
 }
 
@@ -176,9 +234,9 @@ async function loadRoofs(url, buildings, triangles) {
   }
 }
 
+const toHalf = THREE.DataUtils.toHalfFloat;
 // Distance of every roof vertex to the three edges of its triangle. Interpolated,
 // this gives the shader the distance to the ridge, valley or eaves at each pixel.
-const toHalf = THREE.DataUtils.toHalfFloat;
 function setEdgeDistances(edge, pos, t) {
   const P = (k, c) => pos[(t + k) * 3 + c];
   for (let k = 0; k < 3; k++) {
@@ -191,6 +249,34 @@ function setEdgeDistances(edge, pos, t) {
     if (len < 1e-4) continue;
     edge[(t + o) * 4 + k] = toHalf(Math.hypot(ey * wz - ez * wy, ez * wx - ex * wz, ex * wy - ey * wx) / len);
   }
+}
+
+// Finds the eaves and the longest ridge in the baked edge kinds.
+function addRoofDetails(details, pos, flag, edges, extra, b, roofC, seed, chimneys) {
+  const at = (i) => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]];
+  const depth = b.eave < 3.2 ? 0.25 : 0.4 + 0.2 * seed;
+  let ridge = null;
+  for (let t = b.s; t + 2 < b.s + b.n; t += 3) {
+    if (flag[t]) continue;
+    const bits = edges[Math.floor(t / 3)];
+    if (!bits) continue;
+    const p = [at(t), at(t + 1), at(t + 2)];
+    for (let k = 0; k < 3; k++) {
+      const kind = (bits >> (k * 2)) & 3;
+      if (kind !== 1 && kind !== 3) continue;
+      const [a, c, o] = [p[k], p[(k + 1) % 3], p[(k + 2) % 3]];
+      const len = Math.hypot(a[0] - c[0], a[2] - c[2]);
+      if (len < 1.2 || Math.abs(a[1] - c[1]) > 0.12 * len) continue; // level edges only
+      const run = Math.abs((o[0] - a[0]) * (c[2] - a[2]) - (o[2] - a[2]) * (c[0] - a[0])) / len;
+      const rise = o[1] - (a[1] + c[1]) / 2;
+      if (kind === 3 && run > 0.5 && rise > 0.5 && rise > 0.3 * run) {
+        details.addEaves(a, c, o, roofC, seed, depth);
+        // the roof runs on here: no edge line
+        for (let i = t; i < t + 3; i++) extra[i * 4 + 3] -= 3 << (k * 2);
+      } else if (kind === 1 && rise < -0.3 * run && (!ridge || len > ridge.len)) ridge = { a, b: c, len };
+    }
+  }
+  if (chimneys && ridge && ridge.len > 3) details.addChimneys(ridge, seed);
 }
 
 function isFlat(q, i) {
@@ -263,14 +349,16 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   const col = new Float32Array(n * 3);
   const win = new Float32Array(n * 2);
   const extra = new Float32Array(n * 4);
-  const style = new Float32Array(n);
-  const edge = new Uint16Array(n * 4); // half floats, roofs only
+  const style = new Uint8Array(n);
+  const edge = new Uint16Array(n * 4); // half floats: setEdgeDistances() for roofs, layoutFacades() for walls
+  const details = new RoofDetails();
   const gnd = new Float32Array(n); // street level under each vertex (plinth height)
 
   const landmarkPts = LANDMARKS.map((lm) => ({ ...project(lm.lon, lm.lat), r: lm.floodRadius }));
   const typeAt = buildTypeIndex(osmBuildings);
   const tmp = new THREE.Color();
   let stoneCount = 0;
+  const bridges = bridgeBuildings(meta.buildings.length); // drawn by bridgedecks.js
   let bridgeSkips = 0;
   let wallCount = 0;
 
@@ -292,10 +380,8 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       samples++;
       if (waterMask && waterMask(x, z) !== null) waterHits++;
     }
-    // bridge structures span the river — the road layer already renders them
-    // properly (deck, piers, parapets); the "building" version would sink and
-    // get roof-colored, so skip it
-    if (samples > 0 && waterHits / samples > 0.4) {
+    // bridges are drawn with the roads (deck, piers, parapets), not as buildings
+    if (bridges.has(bi) || (samples > 0 && waterHits / samples > 0.4)) {
       bridgeSkips++;
       continue; // vertices stay zeroed → zero-area triangles, invisible
     }
@@ -303,7 +389,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
     // row houses — otherwise their differing window patterns z-fight as dither
     const jx = (hash01(Math.round(b.cx * 17 + b.cz * 5)) - 0.5) * 0.06;
     const jz = (hash01(Math.round(b.cx * 3 + b.cz * 29)) - 0.5) * 0.06;
-    const yShift = minGround - b.minH - 0.4;
+    const yShift = minGround - b.minH - 0.75;
     let flood = 0;
     for (const lm of landmarkPts) {
       const d = Math.hypot(b.cx - lm.x, b.cz - lm.z);
@@ -311,12 +397,18 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
     }
     // churches & castles: stone look; windows only where real storeys fit
     // (palaces keep their baroque window rows, garden walls get none)
-    const osmType = typeAt(b.cx, b.cz);
+    const osm = typeAt(b.cx, b.cz);
+    const osmType = osm?.type ?? null;
     const stone = isStone(osmType);
     if (stone) stoneCount++;
+    const isFreeWall = meanWidth(qPos, qFlag, b.s, b.n, b.eave) < 2.4;
+    if (isFreeWall) wallCount++;
+    const st = facadeStyle(b.cx, b.cz, osmType, flood);
+    const palette = st === 1 ? OUTER : OLD_TOWN;
+    const tagged = osm?.wallColor && colorFromTag(osm.wallColor);
     const wallC = tmp
-      .copy(stone ? STONE : WALL_PALETTE[Math.floor(seed * WALL_PALETTE.length)])
-      .multiplyScalar(0.85 + hash01(Math.round(b.cx * 31)) * 0.3)
+      .copy(isFreeWall ? RUBBLE : stone ? STONE : tagged ? tameColor(tagged) : palette[Math.floor(hash01(Math.round(b.cx * 11 + b.cz * 23)) * palette.length)])
+      .multiplyScalar(0.8 + hash01(Math.round(b.cx * 31)) * 0.2)
       .clone();
     const roofC = (stone
       ? STONE_ROOF
@@ -326,10 +418,6 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       .multiplyScalar(0.85 + hash01(Math.round(b.cx * 3 + b.cz)) * 0.3);
     const pitchedC = roofs && !stone ? dopAlbedo(new THREE.Color(), roofs.color, bi * 6) : roofC;
     const flatC = roofs ? dopAlbedo(new THREE.Color(), roofs.color, bi * 6 + 3) : roofC;
-    const isFreeWall = meanWidth(qPos, qFlag, b.s, b.n, b.eave) < 2.4;
-    if (isFreeWall) wallCount++;
-    const eaveForWindows = !isFreeWall && windowsAllowed(osmType, b.eave) ? b.eave : 0;
-    const st = facadeStyle(b.cx, b.cz, osmType, flood);
 
     let flatFace = false;
     for (let i = b.s; i < b.s + b.n; i++) {
@@ -347,13 +435,25 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       extra[i * 4] = seed;
       extra[i * 4 + 1] = isWall;
       extra[i * 4 + 2] = flood * (isWall ? 1 : 0.7);
-      extra[i * 4 + 3] = isWall ? eaveForWindows : roofs ? roofs.edges[Math.floor(i / 3)] : 0;
+      extra[i * 4 + 3] = !isWall && roofs ? roofs.edges[Math.floor(i / 3)] : 0;
       style[i] = st;
-      gnd[i] = isWall ? groundY(pos[i * 3], pos[i * 3 + 2]) + 0.4 : 0;
+      gnd[i] = isWall ? groundY(pos[i * 3], pos[i * 3 + 2]) + ROAD_LIFT : 0;
     }
     for (let t = b.s; t + 2 < b.s + b.n; t += 3) if (!qFlag[t]) setEdgeDistances(edge, pos, t);
     if (roofs) alignFlatRoofs(pos, win, qPos, qFlag, b);
-    rebaseWallU(pos, win, qFlag, b.s, b.n, b.cx, b.cz);
+    // the shader picks the same window type from the seed (bayLayer in buildings.js)
+    const pick = (seed * 7.77) % 1;
+    const wide = st === 2 || (st === 0 ? pick < 0.4 || (pick >= 0.66 && pick < 0.84) : pick >= 0.7);
+    const vary = hash01(Math.round(b.cx * 5 + b.cz * 41));
+    const storeys = Math.max(1, Math.round((b.eave - 0.9) / (st === 1 ? 2.95 : 3.2)));
+    layoutFacades(pos, win, edge, extra, qFlag, b, {
+      wide,
+      spacing: wide ? 2.7 + vary * 0.7 : 2.2 + vary * 1.1,
+      storey: Math.max(2.6, Math.min(3.8, (b.eave - 1.1) / storeys)),
+      windows: !isFreeWall && windowsAllowed(osmType, b.eave),
+    });
+    if (isFreeWall) for (let i = b.s; i < b.s + b.n; i++) if (qFlag[i]) extra[i * 4 + 3] = -1;
+    if (roofs && !isFreeWall) addRoofDetails(details, pos, qFlag, roofs.edges, extra, b, pitchedC, seed, !stone && b.eave > 3.5);
   }
 
   // corrupt source surfaces (2D posLists, parser slips) yield triangles spanning
@@ -414,5 +514,8 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
     `[lod2] ${meta.buildings.length} amtliche Gebäudemodelle geladen, ${stoneCount} als Kirche/Turm/Burg, ${wallCount} als Mauer erkannt` +
       (bridgeSkips ? `, ${bridgeSkips} Brückenbauwerke übersprungen` : '')
   );
-  return { mesh: chunkMesh(mesh, 300), material: mesh.material, count: meta.buildings.length };
+  const group = chunkMesh(mesh, 300);
+  if (details.eaves) group.add(...chunkMesh(details.build(mesh.material), 450).children);
+  console.info(`[lod2] ${details.eaves} Dachüberstände, ${details.chimneys} Schornsteine`);
+  return { mesh: group, material: mesh.material, count: meta.buildings.length };
 }

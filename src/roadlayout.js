@@ -159,3 +159,15 @@ export function roadLayout(tags) {
 export function laneOffset(layout, i) {
   return ((layout.lanesF + layout.lanesB) / 2 - i - 0.5) * layout.laneWidth;
 }
+
+// ---- how streets sit on the ground (groundfield.js levels the terrain for them) ----
+export const ROAD_LIFT = 0.07; // carriageway above the ground (paths a little less, see ribbonLift in roads.js)
+export const RAIL_LIFT = ROAD_LIFT + 0.035; // tracks: just above every carriageway they cross
+export const CURB_H = 0.14; // sidewalk top above the road surface
+
+/** sidewalk width in meters by road rank */
+export const SIDEWALK_WIDTH = (rank) => (rank <= 1 ? 3.0 : rank === 2 ? 2.6 : 2.2);
+
+const SIDEWALK_ROADS = /^(primary|secondary|tertiary|unclassified|residential|primary_link|secondary_link|tertiary_link)$/;
+/** can this street carry raised sidewalks at all? */
+export const hasSidewalk = (tags) => SIDEWALK_ROADS.test(tags?.highway ?? '');

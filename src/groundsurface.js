@@ -1,9 +1,13 @@
 // Textured ground for the terrain and the landuse layers: Blender-baked lawn,
 // stony soil, setts, slabs and asphalt picked per surface kind, with
 // anti-tiling, vineyard rows and close-range normal mapping.
+import * as THREE from 'three';
 import { COTANGENT_GLSL } from './textures.js';
 import { project } from './geo.js';
 import { dop, DOP_GLSL, useDop } from './dop.js';
+
+const MARKT = project(9.9289, 49.7941);
+const TOWN = new THREE.Vector3(MARKT.x, MARKT.z, 0);
 
 export const GROUND_KIND = {
   meadow: 0, // bare terrain outside any landuse polygon
@@ -18,31 +22,23 @@ export const GROUND_KIND = {
 };
 
 /**
- * Patches a MeshStandardMaterial whose geometry carries
- *   aGround = (kind, mix, rock, row)
- *   mix  — plaza: 1 setts / 0 slabs · urban: paved share · meadow: dryness
- *   rock — share of bare stony soil (steep slopes)
- *   row  — vineyard: coordinate across the slope in meters (rows run downhill)
- * The vertex color stays the fallback / riverbed color.
- * Meadow uses row = paved share of built-up ground (open space between
- * buildings that no landuse polygon covers: squares, lanes, yards).
+ * Patches a MeshStandardMaterial for the terrain tiles, whose geometry carries
+ *   aGround = (riverbed, dryness, bare stony soil on steep slopes, paved share)
+ * The surface kind comes from the landuse raster. The paved share only counts
+ * where no landuse polygon covers the ground (squares, lanes, yards).
+ * The vertex color stays the riverbed color.
  * With the aerial photo loaded, the photo sets the color and the tiles only add
  * the close-up structure: grass where it is green, paving or soil elsewhere.
  */
-export function applyGroundSurface(mat, tex) {
-  const g = tex.ground;
+export function applyGroundSurface(mat, tex, landuse) {
+  const [albedo, normal] = tex.groundArrays;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
-      uGrA: { value: g.grass.albedo },
-      uGrN: { value: g.grass.normal },
-      uEaA: { value: g.earth.albedo },
-      uEaN: { value: g.earth.normal },
-      uSeA: { value: g.sett.albedo },
-      uSeN: { value: g.sett.normal },
-      uSlA: { value: g.slabs.albedo },
-      uSlN: { value: g.slabs.normal },
-      uAsA: { value: g.asphalt.albedo },
-      uAsN: { value: g.asphalt.normal },
+      uGroundA: { value: albedo },
+      uGroundN: { value: normal },
+      uLanduse: { value: landuse.tex },
+      uLanduseRect: { value: landuse.rect },
+      uTown: { value: TOWN },
     });
     if (useDop(shader)) {
       shader.defines = shader.defines ?? {};
@@ -68,13 +64,22 @@ export function applyGroundSurface(mat, tex) {
         `#include <common>
         varying vec4 vGround;
         varying vec2 vGP;
-        uniform sampler2D uGrA, uGrN, uEaA, uEaN, uSeA, uSeN, uSlA, uSlN, uAsA, uAsN;
+        uniform highp sampler2DArray uGroundA;
+        uniform highp sampler2DArray uGroundN;
+        uniform sampler2D uLanduse;
+        uniform vec4 uLanduseRect;
+        uniform vec3 uTown;
+        const float GRASS = 0.0;
+        const float EARTH = 1.0;
+        const float SETT = 2.0;
+        const float SLABS = 3.0;
+        const float ASPHALT = 4.0;
         ${COTANGENT_GLSL}
         #ifdef USE_DOP
         ${DOP_GLSL}
         // a tile relative to its own mean: structure without color
-        vec3 gRelief(vec3 alb, sampler2D A) {
-          float mean = dot(textureLod(A, vec2(0.5), 12.0).rgb, vec3(0.333));
+        vec3 gRelief(vec3 alb, float layer) {
+          float mean = dot(textureLod(uGroundA, vec3(0.5, 0.5, layer), 12.0).rgb, vec3(0.333));
           return mix(vec3(dot(alb, vec3(0.333))), alb, 0.2) / max(mean, 0.01);
         }
         #endif
@@ -90,30 +95,45 @@ export function applyGroundSurface(mat, tex) {
         }
         // explicit gradients: the kind branches are non-uniform at polygon edges
         vec2 gDx, gDy;
+        // the code with the most weight among the four nearest cells: straighter than the raster
+        float landuseAt(vec2 p) {
+          vec2 size = vec2(textureSize(uLanduse, 0));
+          vec2 g = (p - uLanduseRect.xy) / uLanduseRect.zw * size - 0.5;
+          ivec2 i = ivec2(floor(g));
+          vec2 f = g - vec2(i);
+          ivec2 hi = ivec2(size) - 1;
+          vec4 c = vec4(texelFetch(uLanduse, clamp(i, ivec2(0), hi), 0).r, texelFetch(uLanduse, clamp(i + ivec2(1, 0), ivec2(0), hi), 0).r,
+                        texelFetch(uLanduse, clamp(i + ivec2(0, 1), ivec2(0), hi), 0).r, texelFetch(uLanduse, clamp(i + ivec2(1, 1), ivec2(0), hi), 0).r);
+          vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+          vec4 s = vec4(dot(w, vec4(equal(c, c.xxxx))), dot(w, vec4(equal(c, c.yyyy))), dot(w, vec4(equal(c, c.zzzz))), dot(w, vec4(equal(c, c.wwww))));
+          float best = max(max(s.x, s.y), max(s.z, s.w));
+          float v = s.x == best ? c.x : (s.y == best ? c.y : (s.z == best ? c.z : c.w));
+          return floor(v * 255.0 + 0.5);
+        }
         // a tile sampled twice (scaled + rotated) and blended by a low-frequency
         // mask so lawns and soil don't show their 1–2 m repeat
-        void gTile(sampler2D A, sampler2D N, vec2 p, float period, out vec3 alb, out vec4 nrm) {
+        void gTile(float layer, vec2 p, float period, out vec3 alb, out vec4 nrm) {
           const mat2 R = mat2(0.8, 0.6, -0.6, 0.8);
           float k2 = 1.0 / (period * 2.31);
           vec2 u1 = p / period;
           vec2 u2 = R * p * k2 + vec2(0.31, 0.77);
-          vec3 a1 = textureGrad(A, u1, gDx / period, gDy / period).rgb;
-          vec3 a2 = textureGrad(A, u2, R * gDx * k2, R * gDy * k2).rgb;
-          vec4 n1 = textureGrad(N, u1, gDx / period, gDy / period);
-          vec4 n2 = textureGrad(N, u2, R * gDx * k2, R * gDy * k2);
+          vec3 a1 = textureGrad(uGroundA, vec3(u1, layer), gDx / period, gDy / period).rgb;
+          vec3 a2 = textureGrad(uGroundA, vec3(u2, layer), R * gDx * k2, R * gDy * k2).rgb;
+          vec4 n1 = textureGrad(uGroundN, vec3(u1, layer), gDx / period, gDy / period);
+          vec4 n2 = textureGrad(uGroundN, vec3(u2, layer), R * gDx * k2, R * gDy * k2);
           // rotate the second normal back into the ground frame
           n2.rg = (transpose(R) * (n2.rg * 2.0 - 1.0)) * 0.5 + 0.5;
           float m = smoothstep(0.3, 0.7, gvNoise(p / (period * 5.3)));
           alb = mix(a1, a2, m);
           nrm = mix(n1, n2, m);
         }
-        void gPlain(sampler2D A, sampler2D N, vec2 p, float period, out vec3 alb, out vec4 nrm) {
-          alb = textureGrad(A, p / period, gDx / period, gDy / period).rgb;
-          nrm = textureGrad(N, p / period, gDx / period, gDy / period);
+        void gPlain(float layer, vec2 p, float period, out vec3 alb, out vec4 nrm) {
+          alb = textureGrad(uGroundA, vec3(p / period, layer), gDx / period, gDy / period).rgb;
+          nrm = textureGrad(uGroundN, vec3(p / period, layer), gDx / period, gDy / period);
         }
         // the baked slabs are almost white; worn paving sits close to the setts
         void gSlabs(vec2 p, out vec3 alb, out vec4 nrm) {
-          gPlain(uSlA, uSlN, p, 1.8, alb, nrm);
+          gPlain(SLABS, p, 1.8, alb, nrm);
           alb *= 0.52;
         }`
       )
@@ -126,9 +146,16 @@ export function applyGroundSurface(mat, tex) {
           vec2 p = vGP;
           gDx = dFdx(p);
           gDy = dFdy(p);
-          float rowW = vGround.w / 1.8;
-          float rowAA = fwidth(rowW); // derivatives only in uniform control flow
-          float kind = floor(vGround.x + 0.5);
+          // landuse under this pixel, its raster edge roughened like a real border
+          vec2 rough = vec2(gvNoise(p * 1.3), gvNoise(p * 1.3 + 17.0)) - 0.5;
+          float code = landuseAt(p + rough * 1.6);
+          if (mod(code, 8.0) > 4.5) code = landuseAt(p + rough * 0.2); // paving ends in a straight edge
+          float detail = floor(code / 8.0);
+          float kind = vGround.x > 0.5 ? 8.0 : code - detail * 8.0;
+          float rowA = detail * 0.0981747704; // π / 32
+          float rowW = dot(p, vec2(cos(rowA), sin(rowA))) / 1.8;
+          float rowAA = max(length(gDx), length(gDy)) / 1.8;
+          float settPlaza = detail;
           float big = gvNoise(p / 41.0);
           float mid = gvNoise(p / 6.7 + 13.1);
           vec3 lawnTint = vec3(1.32, 1.24, 0.98) * (0.84 + 0.32 * big);
@@ -148,21 +175,21 @@ export function applyGroundSurface(mat, tex) {
             mix3 = mix(mix3, dopGrade(textureLod(uDop, dUv, 4.4).rgb), 0.85 * bare);
             close = max(close, bare * (1.0 - smoothstep(180.0, 520.0, dist)));
             vec3 grA; vec4 grN;
-            gTile(uGrA, uGrN, p, 1.0, grA, grN);
+            gTile(GRASS, p, 1.0, grA, grN);
             vec3 ba; vec4 bn;
             bool town = kind > 4.5 || (kind < 0.5 && vGround.w > 0.12);
             if (town && kind > 5.5 && kind < 6.5) {
-              gPlain(uAsA, uAsN, p, 4.0, ba, bn);
-              ba = gRelief(ba, uAsA);
-            } else if (town && (kind < 5.5 ? (kind < 0.5 ? gvNoise(p / 29.0 + 3.0) < 0.7 : vGround.y > 0.5) : gvNoise(p / 29.0 + 3.0) > 0.45)) {
-              gPlain(uSeA, uSeN, p, 2.0, ba, bn);
-              ba = gRelief(ba, uSeA);
+              gPlain(ASPHALT, p, 4.0, ba, bn);
+              ba = gRelief(ba, ASPHALT);
+            } else if (town && (kind < 5.5 ? (kind < 0.5 ? gvNoise(p / 29.0 + 3.0) < 0.7 : settPlaza > 0.5) : gvNoise(p / 29.0 + 3.0) > 0.45)) {
+              gPlain(SETT, p, 2.0, ba, bn);
+              ba = gRelief(ba, SETT);
             } else if (town) {
-              gPlain(uSlA, uSlN, p, 1.8, ba, bn);
-              ba = gRelief(ba, uSlA);
+              gPlain(SLABS, p, 1.8, ba, bn);
+              ba = gRelief(ba, SLABS);
             } else {
-              gTile(uEaA, uEaN, p, 2.0, ba, bn);
-              ba = gRelief(ba, uEaA);
+              gTile(EARTH, p, 2.0, ba, bn);
+              ba = gRelief(ba, EARTH);
             }
             if (kind > 2.5 && kind < 3.5) {
               // vine rows
@@ -170,7 +197,7 @@ export function applyGroundSurface(mat, tex) {
               green = mix(1.0 - smoothstep(0.34 - rowAA, 0.34 + rowAA, rw), green, smoothstep(0.2, 0.55, rowAA));
               mix3 *= mix(1.0, mix(1.18, 0.72, green), close);
             }
-            vec3 relief = mix(ba, gRelief(grA, uGrA), green);
+            vec3 relief = mix(ba, gRelief(grA, GRASS), green);
             alb = mix(photo, mix3 * mix(vec3(1.0), relief, 0.85), close);
             gNrm = mix(bn, grN, green);
             gNrmK = 0.9;
@@ -179,10 +206,10 @@ export function applyGroundSurface(mat, tex) {
           if (kind < 4.5) {
             // vegetated kinds share the lawn sample
             vec3 grA; vec4 grN;
-            gTile(uGrA, uGrN, p, 1.0, grA, grN);
+            gTile(GRASS, p, 1.0, grA, grN);
             grA = grA * 1.3 + vec3(0.013, 0.012, 0.008); // the baked blades have almost no red and blue
             vec3 eaA; vec4 eaN;
-            gTile(uEaA, uEaN, p, 2.0, eaA, eaN);
+            gTile(EARTH, p, 2.0, eaA, eaN);
             if (kind < 0.5) {
               // meadow: dry, yellowish patches; stony where the slope is steep
               vec3 dryTint = vec3(1.6, 1.36, 0.84);
@@ -198,7 +225,7 @@ export function applyGroundSurface(mat, tex) {
                 vec3 pa; vec4 pn;
                 // old town: setts almost everywhere; slabs creep in further out
                 float settShare = mix(0.4, 0.92, smoothstep(0.6, 1.0, pf));
-                if (gvNoise(p / 29.0 + 3.0) < settShare) gPlain(uSeA, uSeN, p, 2.0, pa, pn);
+                if (gvNoise(p / 29.0 + 3.0) < settShare) gPlain(SETT, p, 2.0, pa, pn);
                 else gSlabs(p, pa, pn);
                 alb = mix(alb, pa * (0.8 + 0.14 * big), paved);
                 gNrm = mix(gNrm, pn, paved);
@@ -228,14 +255,14 @@ export function applyGroundSurface(mat, tex) {
             gNrmK = 1.0;
           } else if (kind < 5.5) {
             vec3 a; vec4 n;
-            if (vGround.y > 0.5) gPlain(uSeA, uSeN, p, 2.0, a, n);
+            if (settPlaza > 0.5) gPlain(SETT, p, 2.0, a, n);
             else gSlabs(p, a, n);
             alb = a * (0.92 + 0.12 * big);
             gNrm = n;
             gNrmK = 0.9;
           } else if (kind < 6.5) {
             vec3 a; vec4 n;
-            gPlain(uAsA, uAsN, p, 4.0, a, n);
+            gPlain(ASPHALT, p, 4.0, a, n);
             alb = a * (0.9 + 0.2 * big);
             gNrm = n;
             gNrmK = 0.7;
@@ -243,13 +270,13 @@ export function applyGroundSurface(mat, tex) {
             // block interiors: courtyards paved, gardens green — the paved
             // share grows towards the old town
             float n = gvNoise(p / 13.0) * 0.7 + gvNoise(p / 3.7 + 7.0) * 0.3;
-            float pf = vGround.y;
+            float pf = 0.8 - 0.6 * clamp((distance(p, uTown.xy) - 700.0) / 700.0, 0.0, 1.0);
             float paved = smoothstep(1.0 - pf - 0.04, 1.0 - pf + 0.04, n);
             vec3 grA; vec4 grN;
-            gTile(uGrA, uGrN, p, 1.0, grA, grN);
+            gTile(GRASS, p, 1.0, grA, grN);
             grA = grA * 1.3 + vec3(0.013, 0.012, 0.008); // the baked blades have almost no red and blue
             vec3 pa; vec4 pn;
-            if (gvNoise(p / 29.0 + 3.0) > 0.55) gPlain(uSeA, uSeN, p, 2.0, pa, pn);
+            if (gvNoise(p / 29.0 + 3.0) > 0.55) gPlain(SETT, p, 2.0, pa, pn);
             else gSlabs(p, pa, pn);
             alb = mix(grA * lawnTint * 0.95, pa * (0.78 + 0.14 * big), paved);
             gNrm = mix(grN, pn, paved);
@@ -270,7 +297,7 @@ export function applyGroundSurface(mat, tex) {
         }`
       );
   };
-  mat.customProgramCacheKey = () => `ground-tex-v6${dop.ready ? '-dop' : ''}`;
+  mat.customProgramCacheKey = () => `ground-tex-v7${dop.ready ? '-dop' : ''}`;
   return mat;
 }
 
@@ -344,7 +371,6 @@ export function builtUpField(buildings) {
 }
 
 // paved share of open ground: all of it in the old town, about half outside
-const MARKT = project(9.9289, 49.7941);
 export function pavedShare(x, z, builtUp) {
   const d = Math.hypot(x - MARKT.x, z - MARKT.z);
   const town = 1 - 0.65 * Math.min(1, Math.max(0, (d - 900) / 700));

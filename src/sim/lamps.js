@@ -7,6 +7,7 @@ import { castUpToCascade } from '../lighting.js';
 import { NO_MIRROR } from '../water.js';
 import { project, getMapRect } from '../geo.js';
 import { projectRing, densifyPath, clipPathToRect } from '../polyutil.js';
+import { decksAt, heightOn } from '../bridges.js';
 
 export const lampUniforms = {
   uLampMap: { value: null },
@@ -44,11 +45,11 @@ export function placeLamps(data, groundY) {
     if (pt.tags.highway !== 'street_lamp') continue;
     const p = project(pt.lon, pt.lat);
     if (p.x < rect.minX || p.x > rect.maxX || p.z < rect.minZ || p.z > rect.maxZ) continue;
-    add({ x: p.x, z: p.z, y: groundY(p.x, p.z), classic: oldTown(p.x, p.z), yaw: 0, osm: true });
+    add({ x: p.x, z: p.z, y: decksAt(p.x, p.z)[0]?.y ?? groundY(p.x, p.z), classic: oldTown(p.x, p.z), yaw: 0, osm: true });
   }
   // fill streets without mapped lamps: alternating sides, ~30 m apart
   for (const road of data.roads) {
-    if (road.tunnel || road.bridge || road.rank > 4) continue;
+    if (road.tunnel || road.rank > 4) continue;
     if (road.highway === 'service' || road.highway === 'track') continue;
     const spacing = road.rank <= 1 ? 34 : road.rank === 4 ? 22 : 30;
     for (const piece of clipPathToRect(projectRing(road.path), rect)) {
@@ -66,8 +67,9 @@ export function placeLamps(data, groundY) {
         const z = pts[i].y + (dx / len) * off * sd;
         side = road.rank <= 1 ? side : -side;
         if (near(x, z, spacing * 0.6)) continue;
+        if (road.bridge && !decksAt(x, z).length) continue; // nothing to stand on beside the lanes
         // modern masts lean their arm (+x of the model) over the road
-        add({ x, z, y: groundY(x, z), classic: oldTown(x, z) || road.rank === 4, yaw: Math.atan2(sd * dx, sd * dz), osm: false });
+        add({ x, z, y: heightOn(road, x, z, groundY), classic: oldTown(x, z) || road.rank === 4, yaw: Math.atan2(sd * dx, sd * dz), osm: false });
       }
     }
   }

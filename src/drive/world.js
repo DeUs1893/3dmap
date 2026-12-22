@@ -1,10 +1,9 @@
 // What the player's car needs to know about the world: the height of the
 // surface under its wheels (terrain, or a bridge deck above it), the nearest
 // drivable lane (spawn, reset, street name) and whether a spot is open water.
-import { getMapRect } from '../geo.js';
 import { groundY } from '../terrain.js';
-import { projectRing, densifyPath, clipPathToRect } from '../polyutil.js';
-import { pathHeights, ROAD_RECT_MARGIN } from '../roads.js';
+import { decksAt, deckOffsets } from '../bridges.js';
+import { ROAD_LIFT } from '../roadlayout.js';
 import { samplePose } from '../sim/geom.js';
 
 const CELL = 60;
@@ -35,22 +34,19 @@ export class DriveWorld {
     this.net = net;
     this.waterMask = waterMask;
 
-    // ---- bridge decks: the same pieces and arch roads.js draws ----
+    // ---- bridge decks: the ways on them, and the whole slab of surveyed bridges ----
     this.decks = new Map();
-    const rect = getMapRect(ROAD_RECT_MARGIN);
     for (const road of roads) {
-      if (!road.bridge || road.tunnel) continue;
-      for (const piece of clipPathToRect(projectRing(road.path), rect)) {
-        const pts = densifyPath(piece, 9);
-        if (pts.length < 2) continue;
-        const ys = pathHeights(pts, road);
-        const half = (road.width ?? 6) / 2 + 0.6;
-        for (let i = 0; i < pts.length - 1; i++) {
-          const seg = { x0: pts[i].x, z0: pts[i].y, x1: pts[i + 1].x, z1: pts[i + 1].y, y0: ys[i], y1: ys[i + 1], half };
-          gridInsert(this.decks, seg.x0, seg.z0, seg.x1, seg.z1, half, seg);
-        }
+      const p = road.profile;
+      if (!p) continue;
+      const half = (road.width ?? 6) / 2 + 0.6;
+      for (let i = 1; i < p.x.length; i++) {
+        if (!p.own[i - 1] || !p.own[i]) continue;
+        const seg = { x0: p.x[i - 1], z0: p.z[i - 1], x1: p.x[i], z1: p.z[i], y0: p.y[i - 1] + ROAD_LIFT, y1: p.y[i] + ROAD_LIFT, half };
+        gridInsert(this.decks, seg.x0, seg.z0, seg.x1, seg.z1, half, seg);
       }
     }
+    this.slabOffset = deckOffsets(roads.filter((r) => r.profile));
 
     // ---- lane centre lines of the car network ----
     this.lanes = new Map();
@@ -89,22 +85,31 @@ export class DriveWorld {
     return false;
   }
 
-  /** bridge deck height at (x, z), or null when there is no deck */
-  deckY(x, z) {
-    const list = this.decks.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
-    if (!list) return null;
+  /** height of the highest bridge deck under `below` at (x, z), or null */
+  deckY(x, z, below = Infinity) {
     let best = null;
-    for (const s of list) {
+    let bestDist = Infinity;
+    const slabs = decksAt(x, z).map((d) => d.y + this.slabOffset(d.bi, x, z));
+    for (const s of this.decks.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
       const dx = s.x1 - s.x0;
       const dz = s.z1 - s.z0;
       const l2 = dx * dx + dz * dz || 1;
-      const t = Math.min(1, Math.max(0, ((x - s.x0) * dx + (z - s.z0) * dz) / l2));
+      const along = ((x - s.x0) * dx + (z - s.z0) * dz) / l2;
+      if (Math.abs(along - 0.5) * Math.sqrt(l2) > Math.sqrt(l2) / 2 + 1) continue; // past the end of the deck
+      const t = Math.min(1, Math.max(0, along));
       const px = s.x0 + dx * t - x;
       const pz = s.z0 + dz * t - z;
-      if (px * px + pz * pz > s.half * s.half) continue;
+      const dist = Math.hypot(px, pz);
+      if (dist > s.half) continue;
       const y = s.y0 + (s.y1 - s.y0) * t;
-      if (best === null || y > best) best = y;
+      // where a way runs on a slab, the way tells the height
+      for (let k = 0; k < slabs.length; k++) if (Math.abs(slabs[k] - y) < 1.2) slabs[k] = -Infinity;
+      if (y >= below) continue;
+      // of overlapping lanes on one deck the nearest counts, of two decks the upper one
+      const same = best !== null && Math.abs(y - best) < 1.2;
+      if (best === null || (same ? dist < bestDist : y > best)) [best, bestDist] = [y, dist];
     }
+    for (const y of slabs) if (y > -Infinity && y < below && (best === null || y > best)) best = y;
     return best;
   }
 
@@ -113,9 +118,9 @@ export class DriveWorld {
    * deck far above it is a bridge we are passing under, not one we are on.
    */
   surfaceY(x, z, fromY = Infinity) {
-    const g = groundY(x, z) + 0.4;
-    const d = this.deckY(x, z);
-    if (d !== null && d > g && d < fromY + 2.2) return d;
+    const g = groundY(x, z) + ROAD_LIFT;
+    const d = this.deckY(x, z, fromY + 2.2);
+    if (d !== null && d > g) return d;
     return g;
   }
 

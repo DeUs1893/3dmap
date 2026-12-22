@@ -43,17 +43,14 @@ export function windowsAllowed(type, eaveHeight) {
 }
 
 // OSM colour tags: hex with/without '#', or CSS colour names
-function colorFromTag(value) {
+export function colorFromTag(value) {
   if (!value) return null;
   const v = String(value).trim().toLowerCase();
   try {
     if (/^#?[0-9a-f]{6}$/.test(v)) return new THREE.Color(v.startsWith('#') ? v : `#${v}`);
     if (/^[a-z]+$/.test(v)) {
-      const c = new THREE.Color();
-      // Color.setStyle warns on unknown names and leaves the color untouched
-      const marker = c.getHex();
-      c.setStyle(v);
-      if (c.getHex() !== marker || v === 'white') return c;
+      // the map data has typos ("yelow") and values like "transparent"
+      return Object.hasOwn(THREE.Color.NAMES, v) ? new THREE.Color(v) : null;
     }
   } catch {
     /* unparseable tag */
@@ -63,7 +60,7 @@ function colorFromTag(value) {
 
 // Pure CSS colors ("red", "blue") look like toy bricks — pull mapped colours
 // toward architectural saturation/lightness without losing the hue.
-function tameColor(c) {
+export function tameColor(c) {
   const hsl = { h: 0, s: 0, l: 0 };
   c.getHSL(hsl);
   return c.setHSL(
@@ -134,8 +131,8 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         attribute float aStyle;
         #ifdef USE_GND
         attribute float aGnd;
-        attribute vec3 aEdge;
-        varying vec3 vEdge;
+        attribute vec4 aEdge;
+        varying vec4 vEdge;
         varying float vGnd;
         #endif
         varying vec2 vWin;
@@ -165,7 +162,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         uniform vec3 u_skyRefl;
         #ifdef USE_GND
         varying float vGnd;
-        varying vec3 vEdge;
+        varying vec4 vEdge;
         #endif
         varying vec2 vWin;
         flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
@@ -211,9 +208,9 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         #ifdef USE_BAYS
         // which facade bay a cell shows (texture array layer):
         // 0 plain · 1 shutters · 2 baroque · 3 red sandstone · 4 modern · 5 shop · 6 door
-        float bayLayer(vec2 cell, float seed, float style, float eaveH) {
-          float topY = 0.9 + (cell.y + 1.0) * 3.1;
-          if (cell.y < 0.0 || topY > eaveH + 0.6) return 0.0;
+        // storey: floor height · foot/eaveH: where this facade starts and ends
+        float bayLayer(vec2 cell, float seed, float style, float storey, float foot, float eaveH) {
+          if (cell.y < 0.0 || 0.9 + (cell.y + 1.0) * storey > eaveH + 0.25 || 0.9 + cell.y * storey < foot - 0.4) return 0.0;
           float b = fract(seed * 7.77);
           float upper;
           if (style < 0.5) upper = b < 0.4 ? 1.0 : (b < 0.66 ? 3.0 : (b < 0.84 ? 2.0 : 4.0));
@@ -223,9 +220,19 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
             if (winHash(cell + 51.0, seed) > 0.72) return 6.0;
             if (style < 0.5 && fract(seed * 3.31) < 0.62) return 5.0;
           }
-          return step(0.1, winHash(cell + 23.0, seed)) * upper;
+          return step(0.04, winHash(cell + 23.0, seed)) * upper;
         }
-        #endif`
+        #endif
+        // coursed stone: joint shadow and a tone per block
+        float masonry(vec2 p, vec2 size, float seed, float px) {
+          float row = floor(p.y / size.y);
+          float x = p.x / size.x + 0.5 * mod(row, 2.0) + 0.2 * winHash(vec2(row, 3.0), seed);
+          vec2 f = vec2(fract(x) * size.x, fract(p.y / size.y) * size.y);
+          float joint = min(min(f.x, size.x - f.x), min(f.y, size.y - f.y));
+          float near = 1.0 - smoothstep(size.y * 0.12, size.y * 0.5, px);
+          float tone = 0.87 + 0.26 * winHash(vec2(floor(x), row) + 7.0, seed);
+          return mix(0.95, tone * mix(0.55, 1.0, smoothstep(0.004, 0.022, joint)), near);
+        }`
       )
       .replace(
         '#include <color_fragment>',
@@ -242,6 +249,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         vec4 bayNrm = vec4(0.5, 0.5, 0.5, 1.0);
         mat3 bayTbn = mat3(1.0);
         vec2 bayCell = vec2(0.0);
+        vec2 bayUv = vec2(0.0);
         float bayLayerId = 0.0;
         float roofOn = 0.0;
         vec4 roofNrm = vec4(0.5, 0.5, 0.5, 1.0);
@@ -252,19 +260,40 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
           float baseShade = 0.74 + 0.26 * smoothstep(0.0, 5.5, vWin.y);
           #ifdef USE_BAYS
           if (wall > 0.5) {
-            vec2 g = (wbWinUv - vec2(0.0, 0.9)) / vec2(2.7, 3.1);
+            float px = max(length(dFdx(wbWinUv)), length(dFdy(wbWinUv))); // pixel size on the wall
+            #ifdef USE_GND
+            // grid of this facade (layoutFacades in lod2.js)
+            float wallLen = vEdge.x;
+            vec2 bay = max(vEdge.yz, vec2(1.0)); // chimneys carry no grid: 0 / 0 = NaN = black pixels on D3D
+            float eave = vEdge.w;
+            float foot = vExtra.w - 1.0;
+            float bays = max(1.0, floor((wallLen - 0.3) / bay.x + 0.02));
+            float margin = 0.5 * (wallLen - bays * bay.x);
+            #else
+            float wallLen = 1e5;
+            vec2 bay = vec2(2.7, 3.1);
+            float eave = vExtra.w;
+            float foot = 0.0;
+            float bays = 1e5;
+            float margin = 0.0;
+            #endif
+            vec2 g = (wbWinUv - vec2(margin, 0.9)) / bay;
             bayCell = floor(g);
-            float layer = vExtra.w > 0.5 ? bayLayer(bayCell, vExtra.x, vStyle, vExtra.w) : 0.0;
+            float layer = vExtra.w > 0.5 && bayCell.x > -0.5 && bayCell.x < bays - 0.5 ? bayLayer(bayCell, vExtra.x, vStyle, bay.y, foot, eave) : 0.0;
             bayLayerId = layer;
-            // tile space in meters, y up; parallax occlusion close to the camera
-            vec2 pm = fract(g) * vec2(2.7, 3.1);
+            // tile space in meters, y up: windows keep their size, wider bays get
+            // more wall around them. Shops fill the bay, doors and shops stand on its floor.
+            vec2 pm = (fract(g) - 0.5) * bay + vec2(1.35, 1.55);
+            if (layer > 4.5) pm.y = fract(g.y) * bay.y;
+            if (layer > 4.5 && layer < 5.5) pm.x = fract(g.x) * 2.7;
+            pm = clamp(pm, vec2(0.0), vec2(2.7, 3.1));
             bayTbn = cotangentFrame(wbFaceN, vWPos, wbWinUv);
             vec3 V = normalize(cameraPosition - vWPos);
             vec3 Vt = vec3(dot(V, bayTbn[0]), dot(V, bayTbn[1]), dot(V, bayTbn[2]));
             // mip gradients from the continuous grid coordinate: fract() jumps at
             // every cell border and would pick the coarsest mip there (dark seams)
-            vec2 gx = dFdx(g);
-            vec2 gy = dFdy(g);
+            vec2 gx = dFdx(wbWinUv) / vec2(2.7, 3.1);
+            vec2 gy = dFdy(wbWinUv) / vec2(2.7, 3.1);
             float dist = length(cameraPosition - vWPos);
             if (layer > 0.5 && dist < 70.0) {
               const float STEPS = 14.0;
@@ -292,6 +321,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
             }
             vec2 tc = clamp(pm / vec2(2.7, 3.1), 0.002, 0.998);
             vec3 tuv = vec3(tc.x, 1.0 - tc.y, layer);
+            bayUv = tc;
             vec4 ta = textureGrad(uBayA, tuv, gx, gy);
             bayNrm = textureGrad(uBayN, tuv, gx, gy);
             vec4 tm = textureGrad(uBayM, tuv, gx, gy);
@@ -302,6 +332,25 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
             float runs = 0.97 + 0.05 * winNoise(wbWinUv * vec2(2.3, 0.18), vExtra.x + 9.0);
             vec3 plaster = diffuseColor.rgb * ta.rgb * baseShade * 1.06 * patchy * runs;
             vec3 wallCol = diffuseColor.rgb;
+            #ifdef USE_GND
+            // free-standing walls and churches show their stone
+            if (vExtra.w < -0.5) plaster *= masonry(wbWinUv, vec2(0.62, 0.27), vExtra.x, px) * 0.95;
+            else if (vExtra.w < 0.5 && vExtra.z > 0.35) plaster *= masonry(wbWinUv, vec2(0.95, 0.42), vExtra.x, px);
+            // roughcast up close
+            if (dist < 30.0 && vExtra.w > 0.5) {
+              float rc = winNoise(wbWinUv * 34.0, 0.3) - 0.5;
+              plaster *= 1.0 + rc * 0.16 * (1.0 - smoothstep(8.0, 30.0, dist));
+            }
+            // shutters in the color of the house
+            if (layer > 0.5 && layer < 2.5 && tm.r < 0.5 && tm.g < 0.5 && abs(tc.x - 0.5) > 0.255 && abs(tc.y - 0.54) < 0.262) {
+              float sc = fract(vExtra.x * 13.7) * 6.0;
+              vec3 shutter = sc < 1.6 ? vec3(0.055, 0.125, 0.075) : sc < 2.7 ? vec3(0.15, 0.085, 0.045) : sc < 3.7 ? vec3(0.24, 0.24, 0.23)
+                : sc < 4.5 ? vec3(0.11, 0.16, 0.2) : sc < 5.2 ? vec3(0.17, 0.045, 0.04) : vec3(0.46, 0.45, 0.42);
+              // slats
+              float slat = 1.0 - 0.28 * step(0.62, fract(pm.y / 0.07)) * (1.0 - smoothstep(0.015, 0.05, px));
+              ta.rgb = shutter * slat * (0.75 + 0.5 * dot(ta.rgb, vec3(0.9)));
+            }
+            #endif
             diffuseColor.rgb = mix(ta.rgb, plaster, tm.r);
 
             // ---- what is behind the glass: curtains, blinds or a dark room ----
@@ -310,10 +359,10 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
               float hx = abs(tc.x - 0.5);
               vec3 room = vec3(0.055, 0.06, 0.07) * (0.7 + 0.6 * tc.y);
               float folds = 0.86 + 0.14 * sin(tc.x * 150.0 + hc * 40.0);
-              vec3 sheer = vec3(0.62, 0.61, 0.57) * folds;
+              vec3 sheer = vec3(0.4, 0.395, 0.37) * folds;
               vec3 inside = room;
-              if (hc < 0.3) inside = sheer;                                  // drawn sheer curtain
-              else if (hc < 0.52) inside = mix(room, sheer * 0.9, smoothstep(0.1, 0.13, hx)); // curtains at the sides
+              if (hc < 0.16) inside = sheer;                                  // drawn sheer curtain
+              else if (hc < 0.5) inside = mix(room, sheer * 0.9, smoothstep(0.1, 0.13, hx)); // curtains at the sides
               else if (hc < 0.64) inside = mix(room, vec3(0.5, 0.49, 0.46) * (0.9 + 0.1 * step(0.5, fract(tc.y * 46.0))), step(0.78 - fract(hc * 17.0) * 0.4, tc.y)); // blind half down
               diffuseColor.rgb = mix(diffuseColor.rgb, inside, bayGlass);
             }
@@ -327,7 +376,6 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
             // ---- masonry articulation the bay tiles do not carry ----
             if (vExtra.w > 0.5) {
               float y = vWin.y;
-              float eave = vExtra.w;
               float stoneGrain = 0.92 + 0.12 * winNoise(wbWinUv * vec2(1.4, 3.0), vExtra.x + 3.0);
               // plinth: a darker stone base with a lighter capping course
               // (linear values: sandstone, grey render, pale ashlar)
@@ -354,10 +402,30 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
               // string course above the ground floor (old town and palaces, most houses)
               float hasBand = step(vStyle, 0.5) * step(fract(vExtra.x * 5.3), 0.75) + step(1.5, vStyle);
               hasBand *= step(7.5, eave);
-              float band = (step(3.92, y) - step(4.12, y)) * hasBand;
+              float bandY = 0.9 + bay.y - 0.1;
+              float band = (step(bandY, y) - step(bandY + 0.2, y)) * hasBand;
               vec3 trim = mix(wallCol * 1.18 + 0.02, vec3(0.42, 0.33, 0.25), step(0.6, fract(vExtra.x * 9.1)) * step(vStyle, 0.5));
               diffuseColor.rgb = mix(diffuseColor.rgb, trim * stoneGrain, band);
-              diffuseColor.rgb *= 1.0 - 0.3 * (step(3.84, y) - step(3.92, y)) * hasBand;
+              diffuseColor.rgb *= 1.0 - 0.3 * (step(bandY - 0.08, y) - step(bandY, y)) * hasBand;
+
+              #ifdef USE_GND
+              if (foot < 1.0) {
+                float end = min(wbWinUv.x, wallLen - wbWinUv.x); // distance to the corner
+                // corner stones on some of the old houses
+                float quoin = step(fract(vExtra.x * 17.3), 0.3) * step(vStyle, 0.5) + step(1.5, vStyle);
+                float qRow = floor(hy / 0.4);
+                float qLen = 0.24 + 0.14 * mod(qRow, 2.0);
+                float qOn = quoin * step(end, qLen) * step(y, eave - 0.42) * step(0.71, hy);
+                float qJoint = 1.0 - 0.3 * step(0.95, fract(hy / 0.4)) * (1.0 - smoothstep(0.02, 0.1, px));
+                diffuseColor.rgb = mix(diffuseColor.rgb, plinthCol * 1.75 * qJoint * (0.88 + 0.24 * winHash(vec2(qRow, 1.0), vExtra.x)), qOn);
+                // downpipe with its shadow
+                float pipeAt = fract(vExtra.x * 23.1) < 0.5 ? wbWinUv.x - 0.13 : wallLen - 0.13 - wbWinUv.x;
+                float pipeOn = step(4.2, eave) * step(5.0, wallLen) * (1.0 - quoin) * step(y, eave - 0.3) * step(0.0, hy);
+                diffuseColor.rgb *= 1.0 - 0.35 * pipeOn * smoothstep(0.11, 0.06, abs(pipeAt - 0.07));
+                float pipe = pipeOn * roofLine(abs(pipeAt), 0.05, px);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.195, 0.185) * (1.15 - 5.0 * abs(pipeAt + 0.015)), pipe);
+              }
+              #endif
 
               // eaves cornice, its shadow, and the wall darkening up under the roof
               float cor = step(eave - 0.42, y) * step(y, eave + 0.05);
@@ -405,9 +473,9 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
             #ifdef USE_GND
             // distance to the nearest ridge (1), valley (2) and free edge (3) of this face
             vec3 kinds = mod(floor(vExtra.w / vec3(1.0, 4.0, 16.0) + 0.001), 4.0);
-            vec3 dRidge = mix(vec3(99.0), vEdge, step(abs(kinds - 1.0), vec3(0.5)));
-            vec3 dValley = mix(vec3(99.0), vEdge, step(abs(kinds - 2.0), vec3(0.5)));
-            vec3 dFree = mix(vec3(99.0), vEdge, step(abs(kinds - 3.0), vec3(0.5)));
+            vec3 dRidge = mix(vec3(99.0), vEdge.xyz, step(abs(kinds - 1.0), vec3(0.5)));
+            vec3 dValley = mix(vec3(99.0), vEdge.xyz, step(abs(kinds - 2.0), vec3(0.5)));
+            vec3 dFree = mix(vec3(99.0), vEdge.xyz, step(abs(kinds - 3.0), vec3(0.5)));
             float ridge = min(dRidge.x, min(dRidge.y, dRidge.z));
             float valley = min(dValley.x, min(dValley.y, dValley.z));
             float rim = min(dFree.x, min(dFree.y, dFree.z));
@@ -510,7 +578,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
           #ifdef USE_BAYS
           // shop windows: dimmer display lighting, brighter under the lintel
           float shop = step(4.5, bayLayerId) * step(bayLayerId, 5.5);
-          vec2 shopF = fract((wbWinUv - vec2(0.0, 0.9)) / vec2(2.7, 3.1));
+          vec2 shopF = bayUv;
           float shopGrad = mix(0.45, 1.0, smoothstep(0.05, 0.95, shopF.y));
           // shelves and goods behind the pane: thin dark bands, blocks of varying brightness
           float shelf = 0.7 + 0.3 * step(0.1, fract(shopF.y * 4.0));
@@ -525,7 +593,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
       );
     mat.userData.shader = shader;
   };
-  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}-v8`;
+  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}-v11`;
   return weatherize(mat, { snow: true, wet: true });
 }
 

@@ -1,62 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { hash01, getMapRect, project } from './geo.js';
-import { groundY, applyGroundDetail } from './terrain.js';
-import {
-  projectRing,
-  ringArea,
-  triangulatePolygon,
-  subdivideTriangles,
-  pointInRing,
-  clipRingToRect,
-} from './polyutil.js';
+import { hash01, getMapRect } from './geo.js';
+import { groundY } from './terrain.js';
+import { ROAD_RECT_MARGIN } from './groundfield.js';
+import { projectRing, ringArea, pointInRing, clipRingToRect } from './polyutil.js';
 import { weatherize } from './weather.js';
-import { applyGroundSurface, GROUND_KIND } from './groundsurface.js';
 
-// block interiors are mostly paved courtyards in the old town, gardens outside
-const MARKT = project(9.9289, 49.7941);
-function courtyardShare(x, z) {
-  const d = Math.hypot(x - MARKT.x, z - MARKT.z);
-  return 0.8 - 0.6 * Math.min(1, Math.max(0, (d - 700) / 700));
-}
-
-// vineyard rows run downhill: unit vector across the slope, constant per
-// parcel so the rows stay straight
-function rowAxis(ring) {
-  let gx = 0;
-  let gz = 0;
-  for (const v of ring) {
-    gx += groundY(v.x + 4, v.y) - groundY(v.x - 4, v.y);
-    gz += groundY(v.x, v.y + 4) - groundY(v.x, v.y - 4);
-  }
-  let len = Math.hypot(gx, gz);
-  if (len < 0.05 * ring.length) {
-    // flat parcel: rows along its longest edge
-    let best = 0;
-    for (let i = 0; i < ring.length; i++) {
-      const a = ring[i];
-      const b = ring[(i + 1) % ring.length];
-      const l = Math.hypot(b.x - a.x, b.y - a.y);
-      if (l > best) {
-        best = l;
-        gx = b.x - a.x;
-        gz = b.y - a.y;
-      }
-    }
-    len = Math.hypot(gx, gz) || 1;
-  }
-  return { x: -gz / len, z: gx / len };
-}
-
-const KIND_COLORS = {
-  green: new THREE.Color(0x32432d),
-  forest: new THREE.Color(0x27351f),
-  vineyard: new THREE.Color(0x3d4a2a),
-  cemetery: new THREE.Color(0x2e3a2c),
-  plaza: new THREE.Color(0x5e574a), // paved squares & pedestrian areas
-  parking: new THREE.Color(0x46484c),
-  urban: new THREE.Color(0x4f4a3f), // residential/commercial block ground
-};
 const KIND_TREE_DENSITY = {
   // trees per square meter
   forest: 1 / 380,
@@ -66,46 +15,16 @@ const KIND_TREE_DENSITY = {
   plaza: 1 / 4500,
   urban: 1 / 2800, // scattered courtyard trees
 };
-// drape height: urban base sits below greens/plazas so parks stay visible
-const KIND_OFFSET = { urban: 0.15, plaza: 0.45, parking: 0.42 };
-
-export function buildGreenery(greens, tex = null) {
-  const pos = [];
-  const col = [];
-  const gnd = [];
-  const idx = [];
+/** scattered trees for parks, forests and yards */
+export function scatterTrees(greens) {
   const treeSpots = [];
   let treeBudget = 6500;
-
-  const rect = getMapRect(450);
+  const rect = getMapRect(ROAD_RECT_MARGIN);
   for (const g of greens) {
     const ring = clipRingToRect(projectRing(g.outer), rect);
     if (ring.length < 3) continue;
     const area = Math.abs(ringArea(ring));
     if (area < 40) continue;
-
-    const tri = triangulatePolygon(ring, []);
-    if (!tri) continue;
-    const { verts, tris } = subdivideTriangles(tri.points, tri.triangles, 30);
-    const color = KIND_COLORS[g.kind] ?? KIND_COLORS.green;
-    const yOff = KIND_OFFSET[g.kind] ?? 0.4;
-    const offset = pos.length / 3;
-    const kind = GROUND_KIND[g.kind] ?? GROUND_KIND.green;
-    const axis = g.kind === 'vineyard' ? rowAxis(ring) : null;
-    const plazaSetts = hash01(g.id ?? offset) < 0.7 ? 1 : 0;
-    const ox = ring[0].x;
-    const oz = ring[0].y;
-    for (const v of verts) {
-      pos.push(v.x, groundY(v.x, v.y) + yOff, v.y);
-      const shade = 0.9 + hash01(Math.round(v.x * 13 + v.y * 7)) * 0.2;
-      col.push(color.r * shade, color.g * shade, color.b * shade);
-      const mix = g.kind === 'plaza' ? plazaSetts : g.kind === 'urban' ? courtyardShare(v.x, v.y) : 0;
-      const row = axis ? (v.x - ox) * axis.x + (v.y - oz) * axis.z : 0;
-      gnd.push(kind, mix, 0, row);
-    }
-    for (const [a, b, c] of tris) idx.push(offset + a, offset + b, offset + c);
-
-    // scatter trees
     const density = KIND_TREE_DENSITY[g.kind] ?? 0;
     let want = Math.min(Math.floor(area * density), treeBudget);
     if (want <= 0) continue;
@@ -124,27 +43,7 @@ export function buildGreenery(greens, tex = null) {
       treeBudget--;
     }
   }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.setAttribute('aGround', new THREE.Float32BufferAttribute(gnd, 4));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(
-    geo,
-    weatherize(
-      tex
-        ? applyGroundSurface(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 }), tex)
-        : applyGroundDetail(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 })),
-      { snow: 'ground', wet: true }
-    )
-  );
-  mesh.receiveShadow = true;
-  mesh.name = 'greenery';
-
-  // the caller decides: Blender tree models (trees.js) or the simple fallback
-  return { mesh, treeSpots, buildSimpleTrees: () => buildTrees(treeSpots) };
+  return treeSpots;
 }
 
 export const treeUniforms = { uTime: { value: 0 } };
@@ -199,7 +98,8 @@ function makeTreeGeometry() {
   return geo;
 }
 
-function buildTrees(spots) {
+/** simple stand-ins if the Blender trees (trees.js) are missing */
+export function buildSimpleTrees(spots) {
   if (!spots.length) return null;
   const geo = makeTreeGeometry();
   if (!geo) {

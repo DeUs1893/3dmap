@@ -15,7 +15,8 @@
 // Runs on the main thread (needs terrain heights); the result is plain data
 // that is structured-cloned to the simulation worker.
 import { project, getMapRect } from '../geo.js';
-import { isCarRoad, roadLayout, laneOffset, speedLimit } from '../roadlayout.js';
+import { isCarRoad, roadLayout, laneOffset, speedLimit, ROAD_LIFT } from '../roadlayout.js';
+import { heightOn } from '../bridges.js';
 import {
   makePolyline,
   reversePolyline,
@@ -29,7 +30,6 @@ import {
 // them, so the network is cut slightly inside the bbox: every road leaving
 // the city ends in a gate instead of a dead end in the margin.
 export const SIM_RECT_MARGIN = -15;
-const ROAD_Y = 0.4; // ribbons sit this far above the terrain (roads.js)
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -52,20 +52,6 @@ function clipSegment(ax, az, bx, bz, r) {
     }
   }
   return t0 <= t1 ? [t0, t1] : null;
-}
-
-function bridgeHeights(groundY) {
-  // same arch as roads.js pathHeights(): level span between abutments + 1.6 m crown
-  return (pts, total) => {
-    const first = pts[0];
-    const last = pts[pts.length - 1];
-    const y0 = groundY(first.x, first.z) + ROAD_Y;
-    const y1 = groundY(last.x, last.z) + ROAD_Y;
-    return (d) => {
-      const t = total > 0 ? d / total : 0;
-      return y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * 1.6;
-    };
-  };
 }
 
 /** which sides (relative to the way direction) carry a sidewalk */
@@ -98,7 +84,6 @@ const angleBetween = (a, b) => Math.atan2(a.x * b.z - a.z * b.x, a.x * b.x + a.z
 // ---------------------------------------------------------------------------
 export function buildRoadNetwork(data, groundY, opts = {}) {
   const rect = getMapRect(opts.margin ?? SIM_RECT_MARGIN);
-  const archFor = bridgeHeights(groundY);
   let synthId = -1;
 
   // ---- 1. car ways → clipped pieces with node ids + along-way distance ----
@@ -113,12 +98,10 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
     for (let i = 1; i < pts.length; i++) {
       pts[i].d = pts[i - 1].d + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
     }
-    const total = pts[pts.length - 1].d;
-    const arch = road.bridge ? archFor(pts, total) : null;
     const inside = (p) => p.x >= rect.minX && p.x <= rect.maxX && p.z >= rect.minZ && p.z <= rect.maxZ;
     let cur = null;
     const flush = () => {
-      if (cur && cur.length >= 2) pieces.push({ road, pts: cur, arch });
+      if (cur && cur.length >= 2) pieces.push({ road, pts: cur });
       cur = null;
     };
     for (let i = 0; i < pts.length; i++) {
@@ -168,12 +151,12 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
 
   const nodes = [];
   const nodeIndex = new Map(); // osm id → node idx
-  const nodeAt = (p) => {
+  const nodeAt = (p, y) => {
     let idx = nodeIndex.get(p.id);
     if (idx === undefined) {
       idx = nodes.length;
       nodeIndex.set(p.id, idx);
-      nodes.push({ id: p.id, x: p.x, z: p.z, y: groundY(p.x, p.z) + ROAD_Y, links: [], boundary: !!p.boundary, signal: -1 });
+      nodes.push({ id: p.id, x: p.x, z: p.z, y, links: [], boundary: !!p.boundary, signal: -1 });
     }
     return idx;
   };
@@ -189,10 +172,9 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
       if (!isEnd && (usage.get(p.id) ?? 0) < 2) continue;
       const seg = pc.pts.slice(start, i + 1);
       start = i;
-      // densify to ≤5 m so heights follow the terrain and curves stay smooth
+      // densify to ≤5 m so heights follow the terrain or the bridge deck and curves stay smooth
       const xs = [];
       const zs = [];
-      const ds = [];
       const ids = [];
       for (let k = 0; k < seg.length; k++) {
         if (k > 0) {
@@ -204,20 +186,18 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
             const t = m / n;
             xs.push(a.x + (b.x - a.x) * t);
             zs.push(a.z + (b.z - a.z) * t);
-            ds.push(a.d + (b.d - a.d) * t);
             ids.push(null);
           }
         }
         xs.push(seg[k].x);
         zs.push(seg[k].z);
-        ds.push(seg[k].d);
         ids.push(seg[k].id);
       }
-      const ys = xs.map((x, k) => (pc.arch ? pc.arch(ds[k]) : groundY(x, zs[k]) + ROAD_Y));
+      const ys = xs.map((x, k) => heightOn(pc.road, x, zs[k], groundY) + ROAD_LIFT);
       const pl = makePolyline(xs, zs, ys);
       if (pl.len < 0.5) continue;
-      const a = nodeAt(seg[0]);
-      const b = nodeAt(seg[seg.length - 1]);
+      const a = nodeAt(seg[0], ys[0]);
+      const b = nodeAt(seg[seg.length - 1], ys[ys.length - 1]);
       if (a === b && pl.len < 8) continue;
       const tags = pc.road.tags;
       const layout = roadLayout(tags);

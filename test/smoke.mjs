@@ -93,14 +93,13 @@ for (let i = 0; i < bPos.count; i++) {
 assert(maxY - minY > 8 && maxY - minY < 30, `building extent odd: ${(maxY - minY).toFixed(1)}m`);
 console.log(`ok geometry building: ${bPos.count} verts, vertical extent ${(maxY - minY).toFixed(1)} m`);
 
-const { mesh: rMesh, trafficPaths } = buildRoads(parsed.roads, []);
+const { mesh: rMesh } = buildRoads(parsed.roads, []);
 const rPos = rMesh.geometry.attributes.position;
 assert(rPos.count > 8, 'road geometry too small');
 for (let i = 0; i < rPos.count; i++) {
   assert(Number.isFinite(rPos.getY(i)), 'NaN in road geometry');
 }
-assert.equal(trafficPaths.length, 1);
-console.log(`ok geometry road ribbon: ${rPos.count} verts, ${trafficPaths.length} traffic path`);
+console.log(`ok geometry road ribbon: ${rPos.count} verts`);
 
 // --- roof shapes, building:part, min_height ---
 const roofSynthetic = {
@@ -265,8 +264,8 @@ console.log('ok clipping ring + path');
 
 // --- trees: instanced trunk+crown merge must produce valid geometry ---
 {
-  const { buildGreenery } = await import('../src/greenery.js');
-  const greenery = buildGreenery([
+  const { scatterTrees, buildSimpleTrees } = await import('../src/greenery.js');
+  const spots = scatterTrees([
     {
       kind: 'forest',
       id: 99,
@@ -275,7 +274,7 @@ console.log('ok clipping ring + path');
       ],
     },
   ]);
-  const trees = greenery.buildSimpleTrees();
+  const trees = buildSimpleTrees(spots);
   assert(trees, 'tree mesh missing (geometry merge failed?)');
   assert(trees.geometry?.attributes?.position?.count > 0, 'tree geometry empty');
   assert(trees.count > 50, `too few trees scattered: ${trees.count}`);

@@ -4,6 +4,8 @@
 import * as THREE from 'three';
 
 export const GROUND_TILES = ['asphalt', 'sett', 'slabs', 'roof', 'grass', 'earth'];
+// layers of the ground arrays, in the order the shader in groundsurface.js expects
+export const GROUND_LAYERS = ['grass', 'earth', 'sett', 'slabs', 'asphalt'];
 export const FACADE_BAYS = ['bay_plain', 'bay_shutters', 'bay_baroque', 'bay_redstone', 'bay_modern', 'bay_shop', 'bay_door'];
 
 function loadImage(url) {
@@ -24,13 +26,15 @@ function tiled(img, srgb) {
   return t;
 }
 
-function arrayTexture(images, srgb) {
+function arrayTexture(images, srgb, tiling = false) {
   const w = images[0].width;
   const h = images[0].height;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  // ground tiles use v = up like the single textures, the facade shader flips v itself
+  if (tiling) ctx.setTransform(1, 0, 0, -1, 0, h);
   const data = new Uint8Array(w * h * 4 * images.length);
   images.forEach((img, i) => {
     ctx.clearRect(0, 0, w, h);
@@ -39,7 +43,7 @@ function arrayTexture(images, srgb) {
   });
   const t = new THREE.DataArrayTexture(data, w, h, images.length);
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.wrapS = t.wrapT = tiling ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.magFilter = THREE.LinearFilter;
   t.generateMipmaps = true;
@@ -49,15 +53,17 @@ function arrayTexture(images, srgb) {
   return t;
 }
 
-/** resolves to { ground: { name: { albedo, normal } }, bays: { albedo, normal } } or null */
+/** resolves to { ground: { name: { albedo, normal } }, groundArrays: [albedo, normal], bays } or null */
 export async function loadSurfaceTextures(baseUrl) {
   try {
     const url = (n) => `${baseUrl}textures/${n}.png`;
     const ground = {};
+    const images = {};
     await Promise.all(
       GROUND_TILES.map(async (n) => {
         const [a, nm] = await Promise.all([loadImage(url(`${n}_albedo`)), loadImage(url(`${n}_normal`))]);
         ground[n] = { albedo: tiled(a, true), normal: tiled(nm, false) };
+        images[n] = [a, nm];
       })
     );
     const [albedos, normals, masks] = await Promise.all(
@@ -65,6 +71,7 @@ export async function loadSurfaceTextures(baseUrl) {
     );
     return {
       ground,
+      groundArrays: [0, 1].map((k) => arrayTexture(GROUND_LAYERS.map((n) => images[n][k]), k === 0, true)),
       bays: { albedo: arrayTexture(albedos, true), normal: arrayTexture(normals, false), mask: arrayTexture(masks, false) },
     };
   } catch (err) {

@@ -11,7 +11,11 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 import { LANDMARKS, MAP_BBOX, ORIGIN } from './config.js';
 import { project, hash01 } from './geo.js';
 import { findStartMinutes, setDayOfYear, getDayOfYear, dayLabel } from './sun.js';
-import { loadTerrainData, buildTerrainMesh, groundY } from './terrain.js';
+import { loadTerrainData, groundY } from './terrain.js';
+import { prepareGround } from './groundfield.js';
+import { loadBridges } from './bridges.js';
+import { Terrain } from './terrainmesh.js';
+import { buildLanduse } from './landuse.js';
 import { fetchOSM, parseOSM } from './osm.js';
 import { buildBuildings } from './buildings.js';
 import { loadLOD2 } from './lod2.js';
@@ -30,7 +34,7 @@ import { TrafficMap } from './sim/trafficmap.js';
 import { SimClient } from './sim/client.js';
 import { VehicleView, VehicleGlow, SignalView, RouteLine, TramView, PedView, lightUniforms } from './sim/render.js';
 import { prepareWater, waterUniforms, NO_MIRROR } from './water.js';
-import { buildGreenery, treeUniforms } from './greenery.js';
+import { scatterTrees, buildSimpleTrees, treeUniforms } from './greenery.js';
 import { chunkMesh, ViewCull } from './chunks.js';
 import { loadHorizon } from './horizon.js';
 import { builtUpField } from './groundsurface.js';
@@ -253,9 +257,12 @@ async function boot() {
     `${data.waterPolys.length} Wasserpolygone, ${data.riverLines.length} Flusslinien`
   );
   const water = prepareWater(data.waterPolys, data.riverLines);
-  const [surfaceTex] = await Promise.all([texPromise, dopPromise]);
-  const { mesh: terrainMesh, bounds } = buildTerrainMesh(water.shore, surfaceTex, surfaceTex ? builtUpField(data.buildings) : null);
-  scene.add(chunkMesh(terrainMesh, 500));
+  const [surfaceTex] = await Promise.all([texPromise, dopPromise, loadBridges(import.meta.env.BASE_URL ?? './')]);
+  // from here on groundY() is the finished ground, with banks and roads worked in
+  const bounds = prepareGround({ shore: water.shore, roads: data.roads, rails: data.rails });
+  const landuse = buildLanduse(data.greens, bounds, isMobile ? 2 : 1);
+  const terrain = new Terrain(bounds, landuse, surfaceTex, surfaceTex ? builtUpField(data.buildings) : null);
+  scene.add(terrain.group);
   const horizon = await loadHorizon(import.meta.env.BASE_URL ?? './', bounds);
   if (horizon) scene.add(horizon);
   scene.add(water.build());
@@ -263,15 +270,14 @@ async function boot() {
   await new Promise((r) => requestAnimationFrame(r));
 
   setStatus('Asphaltiere Straßen …');
-  const { mesh: roadMesh, trafficPaths, tramPaths, statues } = buildRoads(data.roads, data.rails, surfaceTex);
+  const { mesh: roadMesh, statues } = buildRoads(data.roads, data.rails, surfaceTex);
   scene.add(chunkMesh(roadMesh, 400));
   if (statues) scene.add(statues);
   setProgress(0.66);
   await new Promise((r) => requestAnimationFrame(r));
 
   setStatus('Pflanze Bäume …');
-  const greenery = buildGreenery(data.greens, surfaceTex);
-  scene.add(chunkMesh(greenery.mesh, 500));
+  const treeSpots = scatterTrees(data.greens);
   setProgress(0.72);
   await new Promise((r) => requestAnimationFrame(r));
 
@@ -371,7 +377,7 @@ async function boot() {
       plant(q, { genus: genus ?? species, needles: leaf === 'needleleaved', height: Math.min(45, parseFloat(height) || 0) }, (p.id % 1000) / 1000);
     }
     const surveyed = spots.length;
-    for (const s of greenery.treeSpots) {
+    for (const s of treeSpots) {
       // parks the city has surveyed are complete
       if (nearSurveyed(s.x, s.z, s.small || s.land === 'forest' ? 6 : 45) || !free(s.x, s.z, 2)) continue;
       const h = Math.random();
@@ -382,7 +388,7 @@ async function boot() {
     forest = new Forest(scene, treeModels, foliage, spots);
     console.info(`[trees] ${spots.length} Bäume (${fromCity} aus dem Baumkataster, ${surveyed - fromCity} aus OSM)`);
   } else {
-    simpleTrees = greenery.buildSimpleTrees();
+    simpleTrees = buildSimpleTrees(treeSpots);
     if (simpleTrees) scene.add(simpleTrees);
   }
   // street lighting: real OSM lamp positions + gaps filled, light pools baked
@@ -392,9 +398,8 @@ async function boot() {
   const lampsMoved = clearLampsOffRoads(lampSpots, driveWorld, obstacles);
   const lamps = buildLampMeshes(scene, lampSpots, assets, glowTex, clampPointSize);
   bakeLightMap(lampSpots, isMobile ? 2048 : 4096);
-  receiveLampLight(terrainMesh.material);
+  receiveLampLight(terrain.material);
   receiveLampLight(roadMesh.material);
-  receiveLampLight(greenery.mesh.material);
   if (buildingMaterial) receiveLampLight(buildingMaterial, 'facade');
   console.info(`[lamps] ${lampSpots.length} Laternen (${lampSpots.filter((l) => l.osm).length} aus OSM, ${lampsMoved} von der Fahrbahn gerückt)`);
   // ---------- street furniture and parked cars ----------
@@ -849,6 +854,7 @@ async function boot() {
   window.__APP_READY = true;
   window.__geo = { project, groundY };
   window.__forest = forest;
+  window.__terrain = terrain;
   window.__passes = { gtao, bloom, scene, camera, composer, renderer };
   window.__teleport = (cx, cy, cz, tx, ty, tz) => {
     rig.flight = null;
@@ -1442,6 +1448,7 @@ async function boot() {
     followTick();
     treeUniforms.uTime.value = clock.elapsedTime;
     updateSeason(getDayOfYear(), weatherUniforms.u_snow.value);
+    terrain.update(camera.position);
     forest?.update(camera, view);
     lamps.update(camera.position);
     parked?.update(camera.position);
