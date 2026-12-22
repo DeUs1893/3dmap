@@ -1,7 +1,8 @@
 // Loads the Blender-built models (tools/blender/build_assets.py) and turns each
 // top-level node into one merged geometry with the attributes the instanced
 // shaders expect: color (material color × baked AO), aPaint (instance color
-// applies) and aLight (light semantics from the material name).
+// applies) and aLight (light semantics from the material name), plus uv if the
+// model has any.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -20,6 +21,7 @@ export async function loadAssets(url) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', src.attributes.position.clone());
       if (src.attributes.normal) g.setAttribute('normal', src.attributes.normal.clone());
+      if (src.attributes.uv) g.setAttribute('uv', src.attributes.uv.clone());
       if (src.index) g.setIndex(src.index.clone());
       g.applyMatrix4(o.matrixWorld);
       const name = (o.material?.name ?? '').replace(/\.\d+$/, '');
@@ -42,6 +44,11 @@ export async function loadAssets(url) {
       parts.push(g);
     });
     if (!parts.length) continue;
+    if (parts.some((p) => p.attributes.uv)) {
+      for (const p of parts) {
+        if (!p.attributes.uv) p.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(p.attributes.position.count * 2), 2));
+      }
+    }
     // all parts indexed (glTF) — merge as is
     const merged = mergeGeometries(parts.every((p) => p.index) ? parts : parts.map((p) => (p.index ? p.toNonIndexed() : p)));
     if (merged) {

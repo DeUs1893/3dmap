@@ -9,6 +9,7 @@ import { groundY } from './terrain.js';
 import { chunkMesh } from './chunks.js';
 import { createBuildingMaterial, isStone, windowsAllowed } from './buildings.js';
 import { projectRing, pointInRing } from './polyutil.js';
+import { dopAlbedo } from './dop.js';
 
 const WALL_PALETTE = [0xc9b896, 0xbfae90, 0xd2c2a4, 0xb3a288, 0xc4ad9d, 0xa9ab97, 0xcbb6a8, 0xbdb09a].map(
   (c) => new THREE.Color(c)
@@ -162,9 +163,81 @@ function meanWidth(qPos, flag, start, count, height) {
   return wall > 0 ? (2 * roof * height) / wall : Infinity;
 }
 
+// Baked roof colors and edge kinds (tools/bake-roofs.mjs). Optional.
+async function loadRoofs(url, buildings, triangles) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.length !== buildings * 6 + triangles) return null;
+    return { color: buf.subarray(0, buildings * 6), edges: buf.subarray(buildings * 6) };
+  } catch {
+    return null;
+  }
+}
+
+// Distance of every roof vertex to the three edges of its triangle. Interpolated,
+// this gives the shader the distance to the ridge, valley or eaves at each pixel.
+const toHalf = THREE.DataUtils.toHalfFloat;
+function setEdgeDistances(edge, pos, t) {
+  const P = (k, c) => pos[(t + k) * 3 + c];
+  for (let k = 0; k < 3; k++) {
+    const a = k;
+    const b = (k + 1) % 3;
+    const o = (k + 2) % 3;
+    const ex = P(b, 0) - P(a, 0), ey = P(b, 1) - P(a, 1), ez = P(b, 2) - P(a, 2);
+    const wx = P(o, 0) - P(a, 0), wy = P(o, 1) - P(a, 1), wz = P(o, 2) - P(a, 2);
+    const len = Math.hypot(ex, ey, ez);
+    if (len < 1e-4) continue;
+    edge[(t + o) * 4 + k] = toHalf(Math.hypot(ey * wz - ez * wy, ez * wx - ex * wz, ex * wy - ey * wx) / len);
+  }
+}
+
+function isFlat(q, i) {
+  const a = i * 3;
+  const ux = q[a + 3] - q[a], uy = q[a + 4] - q[a + 1], uz = q[a + 5] - q[a + 2];
+  const vx = q[a + 6] - q[a], vy = q[a + 7] - q[a + 1], vz = q[a + 8] - q[a + 2];
+  const ny = uz * vx - ux * vz;
+  return Math.abs(ny) > 0.97 * Math.hypot(uy * vz - uz * vy, ny, ux * vy - uy * vx);
+}
+
+// Flat roofs get meters along their longest edge as uv, so the seams of the
+// roofing felt run parallel to the building.
+function alignFlatRoofs(pos, win, qPos, qFlag, b) {
+  let best = 0;
+  let dx = 1;
+  let dz = 0;
+  const flat = [];
+  for (let t = b.s; t + 2 < b.s + b.n; t += 3) {
+    if (qFlag[t] || !isFlat(qPos, t)) continue;
+    flat.push(t);
+    for (let k = 0; k < 3; k++) {
+      const p = (t + k) * 3;
+      const q = (t + ((k + 1) % 3)) * 3;
+      const ex = pos[q] - pos[p];
+      const ez = pos[q + 2] - pos[p + 2];
+      const len = Math.hypot(ex, ez);
+      if (len > best) {
+        best = len;
+        dx = ex / len;
+        dz = ez / len;
+      }
+    }
+  }
+  for (const t of flat) {
+    for (let i = t; i < t + 3; i++) {
+      const x = pos[i * 3] - b.cx;
+      const z = pos[i * 3 + 2] - b.cz;
+      win[i * 2] = x * dx + z * dz;
+      win[i * 2 + 1] = -x * dz + z * dx;
+    }
+  }
+}
+
 export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null, tex = null) {
   let meta;
   let bin;
+  let roofs = null;
   try {
     const metaRes = await fetch(`${baseUrl}data/lod2.json`);
     if (!metaRes.ok) return null;
@@ -172,6 +245,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
     const binRes = await fetch(`${baseUrl}data/lod2.bin`);
     if (!binRes.ok) return null;
     bin = await binRes.arrayBuffer();
+    roofs = await loadRoofs(`${baseUrl}data/roofs.bin`, meta.buildings.length, meta.vertexCount / 3);
   } catch {
     return null;
   }
@@ -190,6 +264,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   const win = new Float32Array(n * 2);
   const extra = new Float32Array(n * 4);
   const style = new Float32Array(n);
+  const edge = new Uint16Array(n * 4); // half floats, roofs only
   const gnd = new Float32Array(n); // street level under each vertex (plinth height)
 
   const landmarkPts = LANDMARKS.map((lm) => ({ ...project(lm.lon, lm.lat), r: lm.floodRadius }));
@@ -199,7 +274,8 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   let bridgeSkips = 0;
   let wallCount = 0;
 
-  for (const b of meta.buildings) {
+  for (let bi = 0; bi < meta.buildings.length; bi++) {
+    const b = meta.buildings[bi];
     const seed = hash01(Math.round(b.cx * 7 + b.cz * 13));
     // Align the surveyed base with our (coarser) terrain. Long structures like
     // the fortress walls span slopes, so sample the ground under many vertices
@@ -248,17 +324,21 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
     )
       .clone()
       .multiplyScalar(0.85 + hash01(Math.round(b.cx * 3 + b.cz)) * 0.3);
+    const pitchedC = roofs && !stone ? dopAlbedo(new THREE.Color(), roofs.color, bi * 6) : roofC;
+    const flatC = roofs ? dopAlbedo(new THREE.Color(), roofs.color, bi * 6 + 3) : roofC;
     const isFreeWall = meanWidth(qPos, qFlag, b.s, b.n, b.eave) < 2.4;
     if (isFreeWall) wallCount++;
     const eaveForWindows = !isFreeWall && windowsAllowed(osmType, b.eave) ? b.eave : 0;
     const st = facadeStyle(b.cx, b.cz, osmType, flood);
 
+    let flatFace = false;
     for (let i = b.s; i < b.s + b.n; i++) {
+      if ((i - b.s) % 3 === 0) flatFace = !qFlag[i] && isFlat(qPos, i);
       pos[i * 3] = qPos[i * 3] / 10 + jx;
       pos[i * 3 + 1] = qPos[i * 3 + 1] / 10 + yShift;
       pos[i * 3 + 2] = qPos[i * 3 + 2] / 10 + jz;
       const isWall = qFlag[i];
-      const c = isWall ? wallC : roofC;
+      const c = isWall ? wallC : flatFace ? flatC : pitchedC;
       col[i * 3] = c.r;
       col[i * 3 + 1] = c.g;
       col[i * 3 + 2] = c.b;
@@ -267,10 +347,12 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       extra[i * 4] = seed;
       extra[i * 4 + 1] = isWall;
       extra[i * 4 + 2] = flood * (isWall ? 1 : 0.7);
-      extra[i * 4 + 3] = eaveForWindows;
+      extra[i * 4 + 3] = isWall ? eaveForWindows : roofs ? roofs.edges[Math.floor(i / 3)] : 0;
       style[i] = st;
       gnd[i] = isWall ? groundY(pos[i * 3], pos[i * 3 + 2]) + 0.4 : 0;
     }
+    for (let t = b.s; t + 2 < b.s + b.n; t += 3) if (!qFlag[t]) setEdgeDistances(edge, pos, t);
+    if (roofs) alignFlatRoofs(pos, win, qPos, qFlag, b);
     rebaseWallU(pos, win, qFlag, b.s, b.n, b.cx, b.cz);
   }
 
@@ -305,6 +387,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   geo.setAttribute('aWin', new THREE.BufferAttribute(win, 2));
   geo.setAttribute('aExtra', new THREE.BufferAttribute(extra, 4));
   geo.setAttribute('aStyle', new THREE.BufferAttribute(style, 1));
+  geo.setAttribute('aEdge', new THREE.Float16BufferAttribute(edge, 4));
   geo.setAttribute('aGnd', new THREE.BufferAttribute(gnd, 1));
   geo.computeVertexNormals();
 

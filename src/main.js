@@ -9,7 +9,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import { LANDMARKS, MAP_BBOX, ORIGIN } from './config.js';
-import { project } from './geo.js';
+import { project, hash01 } from './geo.js';
 import { findStartMinutes, setDayOfYear, getDayOfYear, dayLabel } from './sun.js';
 import { loadTerrainData, buildTerrainMesh, groundY } from './terrain.js';
 import { fetchOSM, parseOSM } from './osm.js';
@@ -19,6 +19,7 @@ import { buildRoads } from './roads.js';
 import { makeGlowTexture, clampPointSize } from './lights.js';
 import { loadAssets } from './sim/assets.js';
 import { loadSurfaceTextures } from './textures.js';
+import { loadDop } from './dop.js';
 import { buildSidewalks, sidewalkMaterial, buildMarkings } from './streetscape.js';
 import { placeLamps, buildLampMeshes, bakeLightMap, receiveLampLight, lampUniforms } from './sim/lamps.js';
 import { buildRoadNetwork } from './sim/network.js';
@@ -37,14 +38,14 @@ import { Atmosphere } from './sky.js';
 import { CameraRig } from './cameraRig.js';
 import { buildCollisionIndex } from './collision.js';
 import { startBells } from './bells.js';
-import { WeatherSystem, WEATHER_PRESETS } from './weather.js';
+import { WeatherSystem, WEATHER_PRESETS, weatherUniforms } from './weather.js';
 import { Tour } from './tour.js';
 import { Birds } from './birds.js';
 import { createTiltShiftPass } from './tiltshift.js';
 import { Minimap, cameraAzimuthDeg, faceNorth } from './minimap.js';
 import { Ambience } from './audio.js';
 import { AdaptiveResolution } from './quality.js';
-import { Forest } from './trees.js';
+import { Forest, treeModel, loadCadastre, loadFoliage, patchNormalPass, updateSeason } from './trees.js';
 import { StaticObstacles, clearLampsOffRoads, buildStreetFurniture, buildParkedCars } from './streetfurniture.js';
 import { DriveWorld } from './drive/world.js';
 import { PlayerCar, CAR_LEN, CAR_WID } from './drive/player.js';
@@ -118,6 +119,7 @@ async function boot() {
   let gtao = null;
   if (!isMobile) {
     gtao = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
+    patchNormalPass(gtao.normalMaterial);
     gtao.output = GTAOPass.OUTPUT.Default;
     gtao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.5, thickness: 1.5, scale: 0.9 });
     // stronger poisson denoise — raw GTAO speckles on flat facades
@@ -202,12 +204,24 @@ async function boot() {
   setProgress(0.04);
   // Blender-built models load in parallel with the geodata
   const texPromise = loadSurfaceTextures(import.meta.env.BASE_URL ?? './');
+  const dopPromise = loadDop(import.meta.env.BASE_URL ?? './', isMobile ? 2048 : Math.min(8192, renderer.capabilities.maxTextureSize));
   const streetModelsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/street.glb`).catch(() => null);
   const playerModelPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/player.glb`).catch(() => null);
-  const treeModelsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/trees.glb`).catch((e) => {
-    console.warn('[trees] Baummodelle nicht geladen — einfache Bäume', e);
-    return null;
-  });
+  const treeModelsPromise = isMobile
+    ? Promise.resolve(null)
+    : Promise.all([
+        loadAssets(`${import.meta.env.BASE_URL ?? './'}models/trees.glb`),
+        loadFoliage(`${import.meta.env.BASE_URL ?? './'}textures/foliage.png`),
+      ]).catch((e) => {
+        console.warn('[trees] Baummodelle nicht geladen — einfache Bäume', e);
+        return null;
+      });
+  const cadastrePromise = isMobile
+    ? Promise.resolve([])
+    : loadCadastre(`${import.meta.env.BASE_URL ?? './'}data/trees.json`).catch((e) => {
+        console.warn('[trees] Baumkataster fehlt — nur OSM-Bäume', e);
+        return [];
+      });
   const assetsPromise = loadAssets(`${import.meta.env.BASE_URL ?? './'}models/assets.glb`).catch((e) => {
     console.warn('[assets] Modelle nicht geladen — prozedurale Fallbacks', e);
     return null;
@@ -239,7 +253,7 @@ async function boot() {
     `${data.waterPolys.length} Wasserpolygone, ${data.riverLines.length} Flusslinien`
   );
   const water = prepareWater(data.waterPolys, data.riverLines);
-  const surfaceTex = await texPromise;
+  const [surfaceTex] = await Promise.all([texPromise, dopPromise]);
   const { mesh: terrainMesh, bounds } = buildTerrainMesh(water.shore, surfaceTex, surfaceTex ? builtUpField(data.buildings) : null);
   scene.add(chunkMesh(terrainMesh, 500));
   const horizon = await loadHorizon(import.meta.env.BASE_URL ?? './', bounds);
@@ -314,38 +328,59 @@ async function boot() {
   // ---------- trees: surveyed OSM positions + scattered park and forest trees ----------
   const blockedAt = buildCollisionIndex(data.buildings);
   const driveWorld = new DriveWorld(data.roads, roadNet, water.mask);
-  const treeModels = await treeModelsPromise;
+  const [treeModels, foliage] = (await treeModelsPromise) ?? [];
   let forest = null;
   let simpleTrees = null;
-  if (treeModels && treeModels.tree_round && !isMobile) {
+  if (treeModels?.tree_round) {
     const spots = [];
-    const taken = new Set();
+    const cadastre = await cadastrePromise;
     const free = (x, z, margin) => {
       if (blockedAt(x, z) || water.mask(x, z) != null) return false;
       const l = driveWorld.nearestLane(x, z, 14);
       return !l || l.dist > l.halfWidth + margin;
     };
-    const cellKey = (x, z) => Math.round(x / 3) * 8192 + Math.round(z / 3);
+    // surveyed trees by 8 m cell: neither OSM nor the scattering doubles them
+    const cells = new Map();
+    const cellKey = (ix, iz) => ix * 65536 + iz;
+    const nearSurveyed = (x, z, r) => {
+      const n = Math.ceil(r / 8);
+      const cx = Math.round(x / 8);
+      const cz = Math.round(z / 8);
+      for (let ix = cx - n; ix <= cx + n; ix++) {
+        for (let iz = cz - n; iz <= cz + n; iz++) {
+          for (const s of cells.get(cellKey(ix, iz)) ?? []) if (Math.hypot(s.x - x, s.z - z) < r) return true;
+        }
+      }
+      return false;
+    };
+    const plant = (q, tree, h, trunk) => {
+      if (q.x < bounds.minX || q.x > bounds.maxX || q.z < bounds.minZ || q.z > bounds.maxZ || !free(q.x, q.z, 0.2)) return;
+      const s = { x: q.x, y: groundY(q.x, q.z), z: q.z, trunk, ...treeModel(tree, h) };
+      spots.push(s);
+      const key = cellKey(Math.round(q.x / 8), Math.round(q.z / 8));
+      if (cells.has(key)) cells.get(key).push(s);
+      else cells.set(key, [s]);
+    };
+    for (const t of cadastre) plant(project(t.lon, t.lat), t, hash01(t.lon * 1e6 + t.lat * 1e5), t.girth ? t.girth / 628 : undefined);
+    const fromCity = spots.length;
     for (const p of data.points) {
       if (p.tags.natural !== 'tree') continue;
       const q = project(p.lon, p.lat);
-      if (q.x < bounds.minX || q.x > bounds.maxX || q.z < bounds.minZ || q.z > bounds.maxZ) continue;
-      if (!free(q.x, q.z, 0.2)) continue;
-      const h = (p.id % 1000) / 1000;
-      const kind = p.tags.leaf_type === 'needleleaved' ? 3 : h < 0.55 ? 0 : h < 0.8 ? 1 : 2;
-      taken.add(cellKey(q.x, q.z));
-      spots.push({ x: q.x, y: groundY(q.x, q.z), z: q.z, kind, scale: 0.62 + ((p.id % 97) / 97) * 0.4 });
+      if (nearSurveyed(q.x, q.z, 3.5)) continue;
+      const { genus, species, leaf_type: leaf, height } = p.tags;
+      plant(q, { genus: genus ?? species, needles: leaf === 'needleleaved', height: Math.min(45, parseFloat(height) || 0) }, (p.id % 1000) / 1000);
     }
     const surveyed = spots.length;
     for (const s of greenery.treeSpots) {
-      if (taken.has(cellKey(s.x, s.z)) || !free(s.x, s.z, 2)) continue;
+      // parks the city has surveyed are complete
+      if (nearSurveyed(s.x, s.z, s.small || s.land === 'forest' ? 6 : 45) || !free(s.x, s.z, 2)) continue;
       const h = Math.random();
       const kind = s.land === 'forest' ? (h < 0.3 ? 3 : h < 0.75 ? 1 : 0) : s.land === 'cemetery' ? (h < 0.35 ? 3 : 0) : h < 0.5 ? 0 : h < 0.75 ? 2 : 1;
-      const scale = s.small ? 0.28 + Math.random() * 0.12 : (s.land === 'forest' ? 0.75 : 0.6) + Math.random() * 0.5;
-      spots.push({ x: s.x, y: groundY(s.x, s.z), z: s.z, kind: s.small ? 0 : kind, scale });
+      const scale = s.small ? 0.34 + Math.random() * 0.12 : (s.land === 'forest' ? 0.75 : 0.6) + Math.random() * 0.5;
+      spots.push({ x: s.x, y: groundY(s.x, s.z), z: s.z, kind: s.small ? 5 : kind, scale });
     }
-    forest = new Forest(scene, treeModels, spots);
-    console.info(`[trees] ${spots.length} Bäume (${surveyed} aus OSM)`);
+    forest = new Forest(scene, treeModels, foliage, spots);
+    console.info(`[trees] ${spots.length} Bäume (${fromCity} aus dem Baumkataster, ${surveyed - fromCity} aus OSM)`);
   } else {
     simpleTrees = greenery.buildSimpleTrees();
     if (simpleTrees) scene.add(simpleTrees);
@@ -813,6 +848,7 @@ async function boot() {
   // hooks for automated visual tests
   window.__APP_READY = true;
   window.__geo = { project, groundY };
+  window.__forest = forest;
   window.__passes = { gtao, bloom, scene, camera, composer, renderer };
   window.__teleport = (cx, cy, cz, tx, ty, tz) => {
     rig.flight = null;
@@ -1405,6 +1441,7 @@ async function boot() {
     lightUniforms.uBlink.value = performance.now() % 760 < 400 ? 1 : 0;
     followTick();
     treeUniforms.uTime.value = clock.elapsedTime;
+    updateSeason(getDayOfYear(), weatherUniforms.u_snow.value);
     forest?.update(camera, view);
     lamps.update(camera.position);
     parked?.update(camera.position);
