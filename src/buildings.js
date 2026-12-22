@@ -11,6 +11,7 @@ import {
 } from './polyutil.js';
 import { weatherize } from './weather.js';
 import { COTANGENT_GLSL } from './textures.js';
+import { dop, DOP_GLSL, useDop } from './dop.js';
 
 const WALL_PALETTE = [0xc9b896, 0xbfae90, 0xd2c2a4, 0xb3a288, 0xc4ad9d, 0xa9ab97, 0xcbb6a8, 0xbdb09a].map(
   (c) => new THREE.Color(c)
@@ -119,6 +120,10 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
       shader.uniforms.uBayN = { value: bays.normal };
       shader.uniforms.uBayM = { value: bays.mask };
     }
+    if (useDop(shader)) {
+      shader.defines = shader.defines ?? {};
+      shader.defines.USE_DOP = '';
+    }
     if (roofTex) {
       shader.defines = shader.defines ?? {};
       shader.defines.USE_ROOFTEX = '';
@@ -177,6 +182,9 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         uniform sampler2D uRoofN;
         #endif
         ${COTANGENT_GLSL}
+        #ifdef USE_DOP
+        ${DOP_GLSL}
+        #endif
         float winHash(vec2 cell, float seed) {
           return fract(sin(dot(cell + seed * 91.7, vec2(12.9898, 78.233))) * 43758.5453);
         }
@@ -389,6 +397,14 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
           }
           #endif
 
+          #ifdef USE_DOP
+          {
+            // real roof color; steep spires and gables keep the model's own
+            vec3 photo = dopGrade(texture2D(uDop, dopUv(vWPos.xz), 1.5).rgb);
+            diffuseColor.rgb = mix(diffuseColor.rgb, photo, (1.0 - step(0.5, wall)) * smoothstep(0.4, 0.62, abs(wbFaceN.y)));
+          }
+          #endif
+
           // roof tiles: rows running along the eaves, tiles up the slope
           if (wall < 0.5 && abs(wbFaceN.y) < 0.93 && abs(wbFaceN.y) > 0.2) {
             vec2 dir2 = normalize(wbFaceN.xz + vec2(1e-5, 0.0));
@@ -470,7 +486,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
       );
     mat.userData.shader = shader;
   };
-  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}-v6`;
+  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}${dop.ready ? '-dop' : ''}-v7`;
   return weatherize(mat, { snow: true, wet: true });
 }
 

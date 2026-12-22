@@ -289,9 +289,34 @@ console.log('ok clipping ring + path');
   assert(treeSeason(355).leaf === 0 && treeSeason(20).leaf === 0, 'winter: bare trees');
   assert(treeSeason(295).autumn > 0.8 && treeSeason(295).leaf > 0.7, 'late October: colored, not yet bare');
   assert(TREE_KINDS[treeModel({ genus: 'Populus' }, 0.1).kind] === 'tree_column', 'poplar is a column');
-  assert(TREE_KINDS[treeModel({ leaf_type: 'needleleaved' }, 0.1).kind] === 'tree_conifer', 'needles → conifer');
-  assert(Math.abs(treeModel({ genus: 'Platanus', height: '21' }, 0.1).scale - 2) < 0.01, 'surveyed height sets the size');
+  assert(TREE_KINDS[treeModel({ needles: true }, 0.1).kind] === 'tree_conifer', 'needles → conifer');
+  assert(Math.abs(treeModel({ genus: 'Platanus', height: 21 }, 0.1).scale - 2) < 0.01, 'surveyed height sets the size');
+  const pillar = treeModel({ genus: 'Quercus', height: 17, crown: 3 }, 0.1);
+  assert(TREE_KINDS[pillar.kind] === 'tree_column' && pillar.wide < 1, 'columnar oak');
   console.log('ok trees follow season, species and height');
+}
+
+// --- aerial photo: the affine map hits the surveyed position everywhere ---
+{
+  const { dopTransform } = await import('../src/dop.js');
+  const { lonLatToUtm } = await import('../src/utm.js');
+  const { unproject } = await import('../src/geo.js');
+  const meta = JSON.parse(readFileSync(new URL('../public/data/dop.json', import.meta.url)));
+  const t = dopTransform(meta);
+  let worst = 0;
+  for (const x of [-2500, 0, 2500]) {
+    for (const z of [-2000, 0, 2000]) {
+      const { lon, lat } = unproject(x, z);
+      const { easting, northing } = lonLatToUtm(lon, lat);
+      const u = t.u.x * x + t.u.y * z + t.u.z;
+      const v = t.v.x * x + t.v.y * z + t.v.z;
+      worst = Math.max(worst, Math.hypot(u * meta.width - (easting - meta.minE) / meta.cellSize, v * meta.height - (meta.maxN - northing) / meta.cellSize));
+    }
+  }
+  assert(worst < 1.5, `aerial photo off by ${worst.toFixed(2)} px`);
+  const cad = JSON.parse(readFileSync(new URL('../public/data/trees.json', import.meta.url)));
+  assert(cad.trees.length % 6 === 0 && cad.trees.length > 60000 && cad.genera.includes('Tilia'), 'tree cadastre');
+  console.log(`ok aerial photo aligned (${worst.toFixed(2)} px), ${cad.trees.length / 6} cadastre trees`);
 }
 
 // --- walk-mode collision: blocked inside footprints, free outside & in courtyards ---

@@ -17,6 +17,8 @@
     "bake-osm": "node tools/bake-osm.mjs",
     "test": "node test/smoke.mjs",
     "bake-lod2": "node tools/bake-lod2.mjs",
+    "bake-trees": "node tools/bake-trees.mjs",
+    "bake-dop": "node tools/bake-dop.mjs",
     "bake-dgm1": "node tools/bake-dgm1.mjs",
     "dev:lan": "vite --host",
     "test:sim": "node test/sim.mjs 10 8"
@@ -28,6 +30,7 @@
     "geotiff": "^3.0.5",
     "pngjs": "^7.0.0",
     "puppeteer": "^25.1.0",
+    "sharp": "^0.35.6",
     "vite": "^5.4.21"
   }
 }

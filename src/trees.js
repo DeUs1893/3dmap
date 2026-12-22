@@ -1,16 +1,18 @@
 // Trees from the Blender-built models (tools/blender/build_trees.py): real
 // OSM tree positions plus the scattered park and forest trees. Detailed models
-// near the camera, coarse ones beyond — both instanced, re-sorted only when
+// near the camera, two coarser ones beyond — all instanced, re-sorted only when
 // the camera has moved a few meters.
 import * as THREE from 'three';
 import { weatherize } from './weather.js';
 import { treeUniforms } from './greenery.js';
 import { hash01 } from './geo.js';
+import { dop } from './dop.js';
 
 export const TREE_KINDS = ['tree_round', 'tree_tall', 'tree_wide', 'tree_conifer', 'tree_column', 'tree_small'];
 // trunk radius at bumper height per kind (m, unscaled) — for collisions
 const TRUNK_R = [0.27, 0.3, 0.4, 0.22, 0.27, 0.1];
 const NEAR = 170;
+const FAR = 650;
 const CELL = 40;
 
 const FOLIAGE = [0x4a6a36, 0x557a3c, 0x3f5c30, 0x5f7f3f, 0x496b3a].map((c) => new THREE.Color(c));
@@ -20,6 +22,7 @@ const dir = new THREE.Vector3();
 
 // model heights in meters (SPECS in tools/blender/build_trees.py)
 const HEIGHTS = [11.5, 15.5, 10.5, 14, 17, 5.4];
+const CROWNS = [8.8, 7.4, 11.4, 6, 3.5, 3.8]; // widths
 const TREE_SHAPES = {
   1: ['Fraxinus', 'Carpinus', 'Betula', 'Alnus', 'Robinia', 'Ulmus', 'Gleditsia', 'Liquidambar', 'Ginkgo', 'Corylus'],
   2: ['Quercus', 'Aesculus', 'Juglans', 'Platanus', 'Fagus', 'Castanea', 'Salix', 'Paulownia', 'Catalpa'],
@@ -29,13 +32,44 @@ const TREE_SHAPES = {
 };
 const GENUS_KIND = new Map(Object.entries(TREE_SHAPES).flatMap(([k, list]) => list.map((g) => [g.toLowerCase(), Number(k)])));
 
-/** model and size for a surveyed tree with OSM style tags; `h` 0..1 decides what the tags leave open */
-export function treeModel(tags, h) {
-  const genus = (tags.genus ?? tags.species ?? '').trim().split(/\s+/)[0].toLowerCase();
-  const kind = GENUS_KIND.get(genus) ?? (tags.leaf_type === 'needleleaved' ? 3 : genus ? 0 : h < 0.55 ? 0 : h < 0.8 ? 1 : 2);
-  const height = parseFloat(tags.height);
-  const scale = height > 1 ? Math.min(2.2, height / HEIGHTS[kind]) : (0.62 + ((h * 7.13) % 1) * 0.4) * (kind === 5 ? 1.15 : 1);
-  return { kind, scale };
+/**
+ * model and size for a surveyed tree. `h` 0..1 decides what the data leaves open.
+ * @param tree { genus, needles, height, crown } in meters, 0 = unknown
+ * @returns { kind, scale (height), wide (width) }
+ */
+export function treeModel({ genus = '', needles = false, height = 0, crown = 0 }, h) {
+  const g = genus.trim().split(/\s+/)[0].toLowerCase();
+  let kind = GENUS_KIND.get(g) ?? (needles ? 3 : g ? 0 : h < 0.55 ? 0 : h < 0.8 ? 1 : 2);
+  if (kind !== 3 && height && crown) {
+    // the survey knows better than the species: columnar cultivars, young and wide trees
+    if (height < 6.5) kind = 5;
+    else if (crown < height * 0.34) kind = 4;
+    else if (kind === 4 || (kind === 5 && height > 8)) kind = crown > height * 0.62 ? 0 : 1;
+  }
+  const free = (0.62 + ((h * 7.13) % 1) * 0.4) * (kind === 5 ? 1.15 : 1);
+  const scale = height ? height / HEIGHTS[kind] : crown ? crown / CROWNS[kind] : free;
+  // the cadastre rounds to meters; keep the proportions plausible
+  const wide = crown ? Math.min(scale * 1.6, Math.max(scale * 0.6, crown / CROWNS[kind])) : scale;
+  return { kind, scale, wide };
+}
+
+/** the city's tree cadastre (tools/bake-trees.mjs) → [{ lon, lat, genus, height, crown, girth }] */
+export async function loadCadastre(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const { origin, genera, trees } = await res.json();
+  const out = [];
+  for (let i = 0; i < trees.length; i += 6) {
+    out.push({
+      lon: origin[0] + trees[i] / 1e6,
+      lat: origin[1] + trees[i + 1] / 1e6,
+      genus: genera[trees[i + 2]],
+      height: trees[i + 3],
+      crown: trees[i + 4],
+      girth: trees[i + 5],
+    });
+  }
+  return out;
 }
 
 /**
@@ -65,6 +99,7 @@ export function updateSeason(day, snow = 0) {
   const s = treeSeason(day);
   seasonUniforms.uLeaf.value = s.leaf * (1 - snow);
   seasonUniforms.uAutumn.value = s.autumn;
+  dop.uniforms.uDopWinter.value = 1 - s.leaf; // the photo was taken in summer
   seasonUniforms.uFresh.value = s.fresh;
 }
 
@@ -261,7 +296,7 @@ export class Forest {
   /**
    * @param models geometries by name (loadAssets on trees.glb)
    * @param foliage leaf atlas (loadFoliage)
-   * @param spots  [{ x, y, z, kind (index into TREE_KINDS), scale }]
+   * @param spots  [{ x, y, z, kind (index into TREE_KINDS), scale, wide?, trunk? (radius) }]
    */
   constructor(scene, models, foliage, spots) {
     seasonUniforms.uFoliage.value = foliage;
@@ -279,7 +314,8 @@ export class Forest {
         dummy.position.set(s.x, s.y - 0.05, s.z);
         dummy.rotation.y = seed * Math.PI * 2;
         const sc = s.scale;
-        dummy.scale.set(sc * (0.92 + hash01(i * 7 + 3) * 0.16), sc, sc * (0.92 + hash01(i * 11 + 5) * 0.16));
+        const w = s.wide ?? sc;
+        dummy.scale.set(w * (0.92 + hash01(i * 7 + 3) * 0.16), sc, w * (0.92 + hash01(i * 11 + 5) * 0.16));
         dummy.updateMatrix();
         dummy.matrix.toArray(matrices, i * 16);
         const pal = k === 3 ? CONIFER : FOLIAGE;
@@ -305,6 +341,7 @@ export class Forest {
         colors,
         near: make(models[name], Math.min(n, 1400), 'near'),
         far: make(models[`${name}_lod1`], n, 'far'),
+        speck: make(models[`${name}_lod2`], n, 'speck'),
       };
     });
     this.count = spots.length;
@@ -317,12 +354,12 @@ export class Forest {
       const key = Math.floor(s.x / CELL) * 4096 + Math.floor(s.z / CELL);
       let cell = this.grid.get(key);
       if (!cell) this.grid.set(key, (cell = []));
-      cell.push({ x: s.x, z: s.z, yaw: 0, hl: 0, r: TRUNK_R[s.kind] * s.scale });
+      cell.push({ x: s.x, z: s.z, yaw: 0, hl: 0, r: s.trunk ?? TRUNK_R[s.kind] * s.scale });
     }
   }
 
   setVisible(v) {
-    for (const k of this.kinds) k.near.visible = k.far.visible = v;
+    for (const k of this.kinds) k.near.visible = k.far.visible = k.speck.visible = v;
   }
 
   /** trunks around (x, z) as collision discs, appended to `out` */
@@ -351,13 +388,11 @@ export class Forest {
     this.lastDir.copy(dir);
     // from high up nothing needs the detailed models
     const r2 = cam.y > 450 ? 0 : NEAR * NEAR;
+    const levels = ['near', 'far', 'speck'];
     for (const k of this.kinds) {
-      let a = 0;
-      let b = 0;
-      const nearM = k.near.instanceMatrix.array;
-      const farM = k.far.instanceMatrix.array;
-      const nearC = k.near.instanceColor.array;
-      const farC = k.far.instanceColor.array;
+      const count = [0, 0, 0];
+      const mats = levels.map((l) => k[l].instanceMatrix.array);
+      const cols = levels.map((l) => k[l].instanceColor.array);
       const cap = k.near.instanceMatrix.count;
       for (let i = 0; i < k.n; i++) {
         const s = k.list[i];
@@ -365,21 +400,22 @@ export class Forest {
         const dz = s.z - cam.z;
         // margin: long shadows, and the few degrees until the next update
         if (!view.sees(s.x, s.y + 6, s.z, 60 + (Math.abs(dx) + Math.abs(dz)) * 0.09)) continue;
-        const isNear = a < cap && dx * dx + dz * dz < r2;
-        const dstM = isNear ? nearM : farM;
-        const dstC = isNear ? nearC : farC;
-        const j = isNear ? a++ : b++;
+        const d2 = dx * dx + dz * dz;
+        const dy = s.y - cam.y;
+        const level = d2 < r2 && count[0] < cap ? 0 : d2 + dy * dy < FAR * FAR ? 1 : 2;
+        const j = count[level]++;
+        const dstM = mats[level];
+        const dstC = cols[level];
         for (let e = 0; e < 16; e++) dstM[j * 16 + e] = k.matrices[i * 16 + e];
         dstC[j * 3] = k.colors[i * 3];
         dstC[j * 3 + 1] = k.colors[i * 3 + 1];
         dstC[j * 3 + 2] = k.colors[i * 3 + 2];
       }
-      k.near.count = a;
-      k.far.count = b;
-      k.near.instanceMatrix.needsUpdate = true;
-      k.far.instanceMatrix.needsUpdate = true;
-      k.near.instanceColor.needsUpdate = true;
-      k.far.instanceColor.needsUpdate = true;
+      levels.forEach((l, i) => {
+        k[l].count = count[i];
+        k[l].instanceMatrix.needsUpdate = true;
+        k[l].instanceColor.needsUpdate = true;
+      });
     }
   }
 }

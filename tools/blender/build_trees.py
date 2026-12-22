@@ -8,8 +8,8 @@
 # (tools/blender/build_foliage.py). Materials: "Paint" = foliage (tinted per
 # instance in the app), "Bark" = wood. Card normals point out of the crown so
 # it shades as one soft volume; the vertex color holds how open a spot is to the
-# sky. Each tree comes with a far LOD (<name>_lod1) of a few large cards on the
-# same branches. +Y up in the export, origin at the foot.
+# sky. Each tree comes with two far LODs: <name>_lod1 has fewer and larger cards on
+# the same branches, <name>_lod2 is a handful of them for the distance. +Y up in the export, origin at the foot.
 import bpy
 import math
 import random
@@ -302,7 +302,18 @@ def deciduous(name, spec, seed):
             axis = Quaternion(out, rnd.uniform(0, 6.28)) @ out.orthogonal().normalized()
             face = (Quaternion(axis, turn) @ out).normalized()
             far.card(3, c, axis, face, s, crown, centered=True)
-    return near.build(name), far.build(name + '_lod1')
+
+    # beyond a few hundred meters: a handful of cards and a stick
+    speck = Builder()
+    speck.tube([Vector((0, 0, -0.3)), Vector((0, 0, crown.core.z))], [girth * 1.2, girth * 0.8], 3, crown.openness)
+    for p in picks[: max(5, spec['far_cards'] // 4)]:
+        out = crown.outward(p)
+        s = spec['far_size'] * 1.5 * rnd.uniform(0.9, 1.1)
+        axis = Quaternion(out, rnd.uniform(0, 6.28)) @ out.orthogonal().normalized()
+        for turn in (0.3, 0.3 + math.pi / 2):
+            face = (Quaternion(axis, turn) @ out).normalized()
+            speck.card(3, p.lerp(crown.core, 0.3), axis, face, s, crown, centered=True)
+    return near.build(name), far.build(name + '_lod1'), speck.build(name + '_lod2')
 
 
 class Cone(Crown):
@@ -319,23 +330,24 @@ def conifer(name, spec, seed):
     crown = Cone(spec, seed)
     H, girth = spec['height'], spec['girth']
     out = []
-    for far in (False, True):
+    for level in (0, 1, 2):
+        far = level > 0
         b = Builder()
         n = 4 if far else 8
         b.tube([Vector((0, 0, z)) for z in (-0.35, 0.5, H * 0.5, H - 0.4)], [girth * 1.5, girth, girth * 0.55, 0.02], n, crown.openness)
-        whorls = spec['far_whorls'] if far else spec['whorls']
+        whorls = (spec['whorls'], spec['far_whorls'], spec['far_whorls'] // 2 + 1)[level]
         for w in range(whorls):
             t = (w + 0.5) / whorls
             z = crown.z0 + (H - crown.z0) * (t ** 0.92)
             r = crown.radius(z, 0) * rnd.uniform(0.9, 1.12)
-            count = max(3, round((5 if far else 9) * (1 - 0.55 * t)))
+            count = max(3, round((9, 5, 4)[level] * (1 - 0.55 * t)))
             turn = rnd.uniform(0, 6.28)
             for i in range(count):
                 a = turn + i / count * 2 * math.pi + rnd.gauss(0, 0.12)
                 # boughs sag further down the tree, their tips rise again
                 slope = -0.42 + 0.75 * t + 0.8 * t ** 6 + rnd.gauss(0, 0.07)
                 axis = Vector((math.cos(a), math.sin(a), slope)).normalized()
-                L = max(0.62, r * rnd.uniform(0.92, 1.1)) * (1.12 if far else 1.0)
+                L = max(0.62, r * rnd.uniform(0.92, 1.1)) * (1.0, 1.12, 1.3)[level]
                 face = Quaternion(axis, rnd.gauss(0, 0.35)) @ (UP - axis * axis.z)
                 base = Vector((0, 0, z)) + axis * 0.05
                 b.card(2, base, axis, face, L, crown)
@@ -346,7 +358,7 @@ def conifer(name, spec, seed):
         for i in range(2):
             face = Vector((math.cos(i * 1.57), math.sin(i * 1.57), 0))
             b.card(2, Vector((0, 0, H - 0.75)), UP, face, 0.8, crown)
-        out.append(b.build(name + ('_lod1' if far else '')))
+        out.append(b.build(name + ('', '_lod1', '_lod2')[level]))
     return tuple(out)
 
 

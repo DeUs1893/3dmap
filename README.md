@@ -65,7 +65,9 @@ src/
   buildings.js  Extrudierte Gebäude, Fenster-Shader, Landmark-Floodlight
   roads.js      Straßenbänder aufs Gelände drapiert, Brücken mit Seitenwänden
   water.js      Main: Wasserspiegel, Flussbett-Absenkung, Wellen-Shader
-  greenery.js   Grünflächen + instanzierte Bäume
+  greenery.js   Grünflächen, Standorte der gestreuten Bäume
+  trees.js      Bäume: Modelle, Fernstufen, Jahreszeiten, Baumkataster
+  dop.js        Amtliches Luftbild als Farbe für Boden und Dächer
   lights.js     Straßenlaternen + animierte Autolichter
   lighting.js   Kaskadierte Sonnenschatten + Dunst (Shader-Chunks)
   skymodel.js   Himmelsfarbe aus Lichtstreuung in der Atmosphäre
@@ -141,6 +143,16 @@ die App bevorzugt es automatisch — Ufer, Hänge und Festungsgraben werden
 vermessungsgenau und passen exakt zu den LoD2-Gebäuden. Manueller Fallback
 analog zu LoD2: `node tools/bake-dgm1.mjs --from <ordner>` mit .tif-Kacheln.
 
+### Luftbild und Baumkataster
+
+```bash
+npm run bake-dop      # amtliches Luftbild (DOP40) → public/data/dop.webp, 1 m pro Pixel
+npm run bake-trees    # Baumkataster der Stadt Würzburg → public/data/trees.json
+```
+
+Beide Dateien liegen im Repo. Fehlen sie, nutzt die App die gemalten Bodenfarben
+und nur die Bäume aus OpenStreetMap.
+
 Den OSM-Cache leert man im Browser (DevTools → IndexedDB → `wuerzburg3d`) oder durch
 Erhöhen von `OSM_CACHE_KEY` in `src/config.js`.
 
@@ -148,4 +160,6 @@ Erhöhen von `OSM_CACHE_KEY` in `src/config.js`.
 
 Code: MIT. Kartendaten © [OpenStreetMap-Mitwirkende](https://www.openstreetmap.org/copyright) (ODbL).
 Gelände: [Mapzen Terrain Tiles / AWS Open Data](https://registry.opendata.aws/terrain-tiles/).
+Gebäude, Gelände (DGM1) und Luftbild (DOP40, verkleinert): Bayerische Vermessungsverwaltung, [geodaten.bayern.de](https://geodaten.bayern.de/opengeodata/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.de)).
+Bäume: Quelle: Stadt Würzburg – opendata.wuerzburg.de, Fachabteilung Gartenamt, [Baumkataster](https://opendata.wuerzburg.de/explore/dataset/baumkataster_stadt_wuerzburg/) ([dl-de/by-2-0](https://www.govdata.de/dl-de/by-2-0)), Daten bearbeitet (Ausschnitt, gerundet).
 Umland: © [ESA WorldCover](https://esa-worldcover.org/) 2021 (CC BY 4.0), enthält veränderte Copernicus-Sentinel-Daten.

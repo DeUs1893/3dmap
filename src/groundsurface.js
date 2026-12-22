@@ -3,6 +3,7 @@
 // anti-tiling, vineyard rows and close-range normal mapping.
 import { COTANGENT_GLSL } from './textures.js';
 import { project } from './geo.js';
+import { dop, DOP_GLSL, useDop } from './dop.js';
 
 export const GROUND_KIND = {
   meadow: 0, // bare terrain outside any landuse polygon
@@ -25,6 +26,8 @@ export const GROUND_KIND = {
  * The vertex color stays the fallback / riverbed color.
  * Meadow uses row = paved share of built-up ground (open space between
  * buildings that no landuse polygon covers: squares, lanes, yards).
+ * With the aerial photo loaded, the photo sets the color and the tiles only add
+ * the close-up structure: grass where it is green, paving or soil elsewhere.
  */
 export function applyGroundSurface(mat, tex) {
   const g = tex.ground;
@@ -41,6 +44,10 @@ export function applyGroundSurface(mat, tex) {
       uAsA: { value: g.asphalt.albedo },
       uAsN: { value: g.asphalt.normal },
     });
+    if (useDop(shader)) {
+      shader.defines = shader.defines ?? {};
+      shader.defines.USE_DOP = '';
+    }
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -63,6 +70,14 @@ export function applyGroundSurface(mat, tex) {
         varying vec2 vGP;
         uniform sampler2D uGrA, uGrN, uEaA, uEaN, uSeA, uSeN, uSlA, uSlN, uAsA, uAsN;
         ${COTANGENT_GLSL}
+        #ifdef USE_DOP
+        ${DOP_GLSL}
+        // a tile relative to its own mean: structure without color
+        vec3 gRelief(vec3 alb, sampler2D A) {
+          float mean = dot(textureLod(A, vec2(0.5), 12.0).rgb, vec3(0.333));
+          return mix(vec3(dot(alb, vec3(0.333))), alb, 0.2) / max(mean, 0.01);
+        }
+        #endif
         float gHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
         }
@@ -118,6 +133,49 @@ export function applyGroundSurface(mat, tex) {
           float mid = gvNoise(p / 6.7 + 13.1);
           vec3 lawnTint = vec3(1.32, 1.24, 0.98) * (0.84 + 0.32 * big);
           vec3 alb = diffuseColor.rgb;
+          #ifdef USE_DOP
+          vec2 dUv = dopUv(p);
+          vec3 photo = dopGrade(texture2D(uDop, dUv).rgb);
+          if (kind < 7.5) {
+            // up close the photo is a blurred base, its cars and crowns fade out
+            vec3 soft = dopGrade(textureLod(uDop, dUv, 2.8).rgb);
+            vec3 mix3 = mix(soft, photo, 0.3);
+            float dist = length(vViewPosition);
+            float green = smoothstep(0.03, 0.13, (2.0 * mix3.g - mix3.r - mix3.b) / (mix3.r + mix3.g + mix3.b));
+            float close = 1.0 - smoothstep(30.0, 150.0, dist);
+            // squares and car parks: smear the parked cars completely
+            float bare = 1.0 - green;
+            mix3 = mix(mix3, dopGrade(textureLod(uDop, dUv, 4.4).rgb), 0.85 * bare);
+            close = max(close, bare * (1.0 - smoothstep(180.0, 520.0, dist)));
+            vec3 grA; vec4 grN;
+            gTile(uGrA, uGrN, p, 1.0, grA, grN);
+            vec3 ba; vec4 bn;
+            bool town = kind > 4.5 || (kind < 0.5 && vGround.w > 0.12);
+            if (town && kind > 5.5 && kind < 6.5) {
+              gPlain(uAsA, uAsN, p, 4.0, ba, bn);
+              ba = gRelief(ba, uAsA);
+            } else if (town && (kind < 5.5 ? (kind < 0.5 ? gvNoise(p / 29.0 + 3.0) < 0.7 : vGround.y > 0.5) : gvNoise(p / 29.0 + 3.0) > 0.45)) {
+              gPlain(uSeA, uSeN, p, 2.0, ba, bn);
+              ba = gRelief(ba, uSeA);
+            } else if (town) {
+              gPlain(uSlA, uSlN, p, 1.8, ba, bn);
+              ba = gRelief(ba, uSlA);
+            } else {
+              gTile(uEaA, uEaN, p, 2.0, ba, bn);
+              ba = gRelief(ba, uEaA);
+            }
+            if (kind > 2.5 && kind < 3.5) {
+              // vine rows
+              float rw = abs(fract(rowW) - 0.5) * 2.0;
+              green = mix(1.0 - smoothstep(0.34 - rowAA, 0.34 + rowAA, rw), green, smoothstep(0.2, 0.55, rowAA));
+              mix3 *= mix(1.0, mix(1.18, 0.72, green), close);
+            }
+            vec3 relief = mix(ba, gRelief(grA, uGrA), green);
+            alb = mix(photo, mix3 * mix(vec3(1.0), relief, 0.85), close);
+            gNrm = mix(bn, grN, green);
+            gNrmK = 0.9;
+          }
+          #else
           if (kind < 4.5) {
             // vegetated kinds share the lawn sample
             vec3 grA; vec4 grN;
@@ -197,6 +255,7 @@ export function applyGroundSurface(mat, tex) {
             gNrm = mix(grN, pn, paved);
             gNrmK = 0.9;
           }
+          #endif
           diffuseColor.rgb = alb;
         }`
       )
@@ -211,7 +270,7 @@ export function applyGroundSurface(mat, tex) {
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'ground-tex-v5';
+  mat.customProgramCacheKey = () => `ground-tex-v6${dop.ready ? '-dop' : ''}`;
   return mat;
 }
 
