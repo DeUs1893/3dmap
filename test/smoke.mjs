@@ -282,6 +282,18 @@ console.log('ok clipping ring + path');
   console.log(`ok trees: ${trees.count} instances, merged geometry valid`);
 }
 
+// --- seasons and species pick the tree model ---
+{
+  const { treeSeason, treeModel, TREE_KINDS } = await import('../src/trees.js');
+  assert(treeSeason(172).leaf === 1 && treeSeason(172).autumn === 0, 'midsummer: full green crowns');
+  assert(treeSeason(355).leaf === 0 && treeSeason(20).leaf === 0, 'winter: bare trees');
+  assert(treeSeason(295).autumn > 0.8 && treeSeason(295).leaf > 0.7, 'late October: colored, not yet bare');
+  assert(TREE_KINDS[treeModel({ genus: 'Populus' }, 0.1).kind] === 'tree_column', 'poplar is a column');
+  assert(TREE_KINDS[treeModel({ leaf_type: 'needleleaved' }, 0.1).kind] === 'tree_conifer', 'needles → conifer');
+  assert(Math.abs(treeModel({ genus: 'Platanus', height: '21' }, 0.1).scale - 2) < 0.01, 'surveyed height sets the size');
+  console.log('ok trees follow season, species and height');
+}
+
 // --- walk-mode collision: blocked inside footprints, free outside & in courtyards ---
 {
   const { buildCollisionIndex } = await import('../src/collision.js');
