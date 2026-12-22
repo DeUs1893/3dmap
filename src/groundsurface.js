@@ -95,6 +95,11 @@ export function applyGroundSurface(mat, tex) {
         void gPlain(sampler2D A, sampler2D N, vec2 p, float period, out vec3 alb, out vec4 nrm) {
           alb = textureGrad(A, p / period, gDx / period, gDy / period).rgb;
           nrm = textureGrad(N, p / period, gDx / period, gDy / period);
+        }
+        // the baked slabs are almost white; worn paving sits close to the setts
+        void gSlabs(vec2 p, out vec3 alb, out vec4 nrm) {
+          gPlain(uSlA, uSlN, p, 1.8, alb, nrm);
+          alb *= 0.52;
         }`
       )
       .replace(
@@ -117,6 +122,7 @@ export function applyGroundSurface(mat, tex) {
             // vegetated kinds share the lawn sample
             vec3 grA; vec4 grN;
             gTile(uGrA, uGrN, p, 1.0, grA, grN);
+            grA = grA * 1.3 + vec3(0.013, 0.012, 0.008); // the baked blades have almost no red and blue
             vec3 eaA; vec4 eaN;
             gTile(uEaA, uEaN, p, 2.0, eaA, eaN);
             if (kind < 0.5) {
@@ -135,7 +141,7 @@ export function applyGroundSurface(mat, tex) {
                 // old town: setts almost everywhere; slabs creep in further out
                 float settShare = mix(0.4, 0.92, smoothstep(0.6, 1.0, pf));
                 if (gvNoise(p / 29.0 + 3.0) < settShare) gPlain(uSeA, uSeN, p, 2.0, pa, pn);
-                else gPlain(uSlA, uSlN, p, 1.8, pa, pn);
+                else gSlabs(p, pa, pn);
                 alb = mix(alb, pa * (0.8 + 0.14 * big), paved);
                 gNrm = mix(gNrm, pn, paved);
               }
@@ -165,7 +171,7 @@ export function applyGroundSurface(mat, tex) {
           } else if (kind < 5.5) {
             vec3 a; vec4 n;
             if (vGround.y > 0.5) gPlain(uSeA, uSeN, p, 2.0, a, n);
-            else gPlain(uSlA, uSlN, p, 1.8, a, n);
+            else gSlabs(p, a, n);
             alb = a * (0.92 + 0.12 * big);
             gNrm = n;
             gNrmK = 0.9;
@@ -183,9 +189,10 @@ export function applyGroundSurface(mat, tex) {
             float paved = smoothstep(1.0 - pf - 0.04, 1.0 - pf + 0.04, n);
             vec3 grA; vec4 grN;
             gTile(uGrA, uGrN, p, 1.0, grA, grN);
+            grA = grA * 1.3 + vec3(0.013, 0.012, 0.008); // the baked blades have almost no red and blue
             vec3 pa; vec4 pn;
             if (gvNoise(p / 29.0 + 3.0) > 0.55) gPlain(uSeA, uSeN, p, 2.0, pa, pn);
-            else gPlain(uSlA, uSlN, p, 1.8, pa, pn);
+            else gSlabs(p, pa, pn);
             alb = mix(grA * lawnTint * 0.95, pa * (0.78 + 0.14 * big), paved);
             gNrm = mix(grN, pn, paved);
             gNrmK = 0.9;
@@ -204,7 +211,7 @@ export function applyGroundSurface(mat, tex) {
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'ground-tex-v3';
+  mat.customProgramCacheKey = () => 'ground-tex-v5';
   return mat;
 }
 

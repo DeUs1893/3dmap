@@ -368,6 +368,29 @@ body {
   user-select: none;
 }
 
+.set-range {
+  display: block;
+  padding: 2px 0 10px;
+  font-size: 13px;
+  color: #d7dce8;
+}
+
+.set-range span {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.set-range b {
+  font-weight: 500;
+  color: #ffb46b;
+}
+
+.set-range input {
+  width: 100%;
+  accent-color: #ffb46b;
+}
+
 .set-row input {
   appearance: none;
   width: 30px;

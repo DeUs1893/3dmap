@@ -123,7 +123,6 @@ export function buildGreenery(greens, tex = null) {
       want--;
       treeBudget--;
     }
-    if (treeBudget <= 0) break;
   }
 
   const geo = new THREE.BufferGeometry();

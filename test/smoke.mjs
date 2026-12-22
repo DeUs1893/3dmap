@@ -226,7 +226,7 @@ assert(palPos.count > 200, `palace roof not subdivided (${palPos.count} verts)`)
 console.log(`ok palace courtyard hip roof: ${palPos.count} verts, top ${palMax.toFixed(1)}`);
 
 // --- solar position ---
-const { sunPosition } = await import('../src/sun.js');
+const { sunPosition, dateAtMinutes, setDayOfYear, DEFAULT_DAY } = await import('../src/sun.js');
 const noon = sunPosition(new Date(Date.UTC(2026, 5, 11, 11, 15)), 49.79, 9.93);
 assert(noon.elevation > 60 && noon.elevation < 66, `june noon elevation odd: ${noon.elevation}`);
 assert(Math.abs(noon.azimuth - 180) < 10, `june noon azimuth odd: ${noon.azimuth}`);
@@ -377,7 +377,8 @@ ${surf('GroundSurface', [
   globalThis.fetch = innerFetch;
   assert(lod2, 'LoD2 loader returned null');
   assert.equal(lod2.count, 1);
-  const lp = lod2.mesh.geometry.attributes.position;
+  assert(lod2.mesh.children.length >= 1, 'LoD2 mesh has no blocks');
+  const lp = lod2.mesh.children[0].geometry.attributes.position; // shared by all blocks
   let top = -Infinity;
   for (let i = 0; i < lp.count; i++) {
     assert(Number.isFinite(lp.getX(i)) && Number.isFinite(lp.getY(i)), 'NaN in LoD2 geometry');
@@ -387,6 +388,87 @@ ${surf('GroundSurface', [
   const span = top - Math.min(...Array.from({ length: lp.count }, (_, i) => lp.getY(i)));
   assert(span > 10 && span < 14, `LoD2 vertical span odd: ${span.toFixed(1)} m`);
   console.log(`ok LoD2 pipeline: bake + loader, ${lp.count} verts, ridge span ${span.toFixed(1)} m`);
+}
+
+// --- season: day of the year and German summer time, whatever the host clock says ---
+{
+  const noonish = (day) => {
+    setDayOfYear(day);
+    let best = { elevation: -90 };
+    for (let m = 11 * 60; m < 15 * 60; m += 5) {
+      const s = sunPosition(dateAtMinutes(m), 49.7925, 9.9275);
+      if (s.elevation > best.elevation) best = { ...s, m };
+    }
+    return best;
+  };
+  const june = noonish(172);
+  const december = noonish(355);
+  setDayOfYear(DEFAULT_DAY);
+  assert(Math.abs(june.elevation - 63.6) < 0.5, `June noon sun at ${june.elevation.toFixed(1)}°`);
+  assert(Math.abs(december.elevation - 16.8) < 0.5, `December noon sun at ${december.elevation.toFixed(1)}°`);
+  assert(Math.abs(june.m - 13 * 60 - 22) <= 6, 'June solar noon should be about 13:22 CEST');
+  assert(Math.abs(december.m - 12 * 60 - 18) <= 6, 'December solar noon should be about 12:18 CET');
+  console.log('ok season: noon sun 63.6° in June (CEST), 16.8° in December (CET)');
+}
+
+// --- landmarks sit on their OSM buildings ---
+{
+  const { LANDMARKS } = await import('../src/config.js');
+  const names = { dom: /^Dom St\. Kilian$/, kaeppele: /^Käppele$/, marienkapelle: /^Marienkapelle$/, haug: /^Stift Haug$/, kranen: /^Alter Kranen$/, neumuenster: /^Neumünster$/ };
+  const osm = JSON.parse(readFileSync('public/data/osm.json'));
+  for (const [id, re] of Object.entries(names)) {
+    const w = osm.elements.find((e) => e.type === 'way' && e.tags?.building && re.test(e.tags.name ?? ''));
+    assert(w, `${id}: no OSM building`);
+    const c = w.geometry.reduce((s, p) => ({ x: s.x + project(p.lon, p.lat).x / w.geometry.length, z: s.z + project(p.lon, p.lat).z / w.geometry.length }), { x: 0, z: 0 });
+    const lm = LANDMARKS.find((l) => l.id === id);
+    const q = project(lm.lon, lm.lat);
+    const off = Math.hypot(q.x - c.x, q.z - c.z);
+    assert(off < 25, `${id}: label is ${off.toFixed(0)} m away from the building`);
+  }
+  console.log(`ok landmarks: ${Object.keys(names).length} labels sit on their buildings`);
+}
+
+// --- sidewalks face up on both sides of the road ---
+{
+  const { buildSidewalks } = await import('../src/streetscape.js');
+  const { buildRoadNetwork } = await import('../src/sim/network.js');
+  const osm = parseOSM(JSON.parse(readFileSync('public/data/osm.json')));
+  const { geo } = buildSidewalks(buildRoadNetwork(osm, groundY), groundY);
+  const P = geo.attributes.position.array;
+  const kind = geo.attributes.aKind.array;
+  const I = geo.index.array;
+  let up = 0;
+  let down = 0;
+  for (let t = 0; t < I.length; t += 3) {
+    if (kind[I[t]] !== 0) continue;
+    const [a, b, c] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3];
+    const ny = (P[b + 2] - P[a + 2]) * (P[c] - P[a]) - (P[b] - P[a]) * (P[c + 2] - P[a + 2]);
+    if (ny > 1e-4) up++;
+    else if (ny < -1e-4) down++;
+  }
+  assert(down < up * 0.03, `${down} of ${up + down} sidewalk faces point down`);
+  console.log(`ok sidewalks: ${up} faces up, ${down} down`);
+}
+
+// --- block split keeps every triangle; sky model behaves ---
+{
+  const THREE = await import('three');
+  const { chunkMesh } = await import('../src/chunks.js');
+  const plane = new THREE.PlaneGeometry(2000, 2000, 40, 40).rotateX(-Math.PI / 2);
+  const group = chunkMesh(new THREE.Mesh(plane, new THREE.MeshBasicMaterial()), 400);
+  const n = group.children.reduce((s, m) => s + m.geometry.index.count, 0);
+  assert.equal(n, plane.index.count, 'block split lost triangles');
+  assert(group.children.length >= 25, 'too few blocks');
+
+  const { fillSkyTable, LUT_W, LUT_H } = await import('../src/skymodel.js');
+  const table = new Float32Array(LUT_W * LUT_H * 4);
+  const noon = fillSkyTable(table, 60);
+  assert(table.every(Number.isFinite), 'NaN in the sky table');
+  assert(noon.zenith[2] > noon.zenith[0] * 2.5, 'noon zenith is not blue');
+  const dusk = fillSkyTable(table, 1);
+  assert(dusk.sunward[0] > dusk.sunward[2] * 3, 'sunset is not red');
+  assert(dusk.mean < noon.mean, 'dusk brighter than noon');
+  console.log(`ok blocks (${group.children.length}) and sky model`);
 }
 
 // --- DGM1 pipeline end-to-end (synthetic GeoTIFF → bake → utm32 terrain sampling) ---

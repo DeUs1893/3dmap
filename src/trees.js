@@ -16,6 +16,8 @@ const CELL = 40;
 const FOLIAGE = [0x4a6a36, 0x557a3c, 0x3f5c30, 0x5f7f3f, 0x496b3a].map((c) => new THREE.Color(c));
 const CONIFER = [0x2f4a30, 0x35523a, 0x2a4330].map((c) => new THREE.Color(c));
 
+const dir = new THREE.Vector3();
+
 function treeMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
   mat.onBeforeCompile = (shader) => {
@@ -104,6 +106,7 @@ export class Forest {
     });
     this.count = spots.length;
     this.last = new THREE.Vector3(1e9, 0, 0);
+    this.lastDir = new THREE.Vector3();
 
     // trunks for collisions
     this.grid = new Map();
@@ -133,10 +136,16 @@ export class Forest {
     return out;
   }
 
-  /** sorts the trees into the detailed and the coarse meshes around the camera */
-  update(cam) {
-    if (this.last.distanceToSquared(cam) < 100) return;
+  /**
+   * sorts the trees in view into the detailed and the coarse meshes
+   * @param view ViewCull of the current camera
+   */
+  update(camera, view) {
+    const cam = camera.position;
+    camera.getWorldDirection(dir);
+    if (this.last.distanceToSquared(cam) < 100 && this.lastDir.dot(dir) > 0.997) return;
     this.last.copy(cam);
+    this.lastDir.copy(dir);
     // from high up nothing needs the detailed models
     const r2 = cam.y > 450 ? 0 : NEAR * NEAR;
     for (const k of this.kinds) {
@@ -151,6 +160,8 @@ export class Forest {
         const s = k.list[i];
         const dx = s.x - cam.x;
         const dz = s.z - cam.z;
+        // margin: long shadows, and the few degrees until the next update
+        if (!view.sees(s.x, s.y + 6, s.z, 60 + (Math.abs(dx) + Math.abs(dz)) * 0.09)) continue;
         const isNear = a < cap && dx * dx + dz * dz < r2;
         const dstM = isNear ? nearM : farM;
         const dstC = isNear ? nearC : farC;

@@ -112,13 +112,15 @@ export function groundY(x, z) {
   return sampleElevation(lon, lat) - BASE_ELEVATION;
 }
 
+const BANK_SLOPE = 1.5; // rise per meter from the waterline
+
 /**
- * Builds the terrain mesh. waterMask(x, z) → waterLevelY | null lets the
- * caller sink the riverbed below the water surface. With the Blender
+ * Builds the terrain mesh. shore(x, z) → { d, level } | null (water.js) shapes
+ * the banks: the ground crosses the water level exactly at the waterline. With the Blender
  * surface textures the meadow is textured (dry patches, stony slopes) and
  * open ground between buildings (builtUp(x, z) → 0..1) turns to paving.
  */
-export function buildTerrainMesh(waterMask = null, tex = null, builtUp = null) {
+export function buildTerrainMesh(shore = null, tex = null, builtUp = null) {
   const sw = project(MAP_BBOX.west, MAP_BBOX.south);
   const ne = project(MAP_BBOX.east, MAP_BBOX.north);
   const minX = Math.min(sw.x, ne.x) - TERRAIN_MARGIN;
@@ -152,12 +154,13 @@ export function buildTerrainMesh(waterMask = null, tex = null, builtUp = null) {
     const z = pos.getZ(i);
     let y = groundY(x, z);
     let isBed = false;
-    if (waterMask) {
-      const wl = waterMask(x, z);
-      if (wl !== null && y > wl - 2.5) {
-        y = wl - 2.5;
-        isBed = true;
-      }
+    const s = shore?.(x, z);
+    if (s) {
+      if (s.d < 0) y = Math.min(y, Math.max(s.level - 2.5, s.level + s.d * BANK_SLOPE));
+      else y = Math.min(Math.max(y, s.level + Math.min(0.3, s.d * 0.12)), s.level + s.d * BANK_SLOPE);
+      // the surface kind is interpolated between vertices, so switch to the
+      // riverbed only where the water hides the transition
+      isBed = s.d < -6;
     }
     pos.setY(i, y);
     const t = THREE.MathUtils.clamp((y - 0) / 170, 0, 1);

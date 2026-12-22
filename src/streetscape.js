@@ -74,6 +74,12 @@ class Builder {
       const d = this.vert(ox, top - SKIRT, oz, nx, 0, nz, s.u, -0.2, 1);
       this.idx.push(a, b, c, a, c, d, a, c, b, a, d, c);
     }
+    // on the left side of a road the band runs the other way round: turn the
+    // faces, or its slabs are culled and only the inside of the skirt shows
+    const f = samples[0];
+    const l = samples[samples.length - 1];
+    const flip = (l.x - f.x) * f.pz - (l.z - f.z) * f.px < 0;
+    const quad = (a, b, c, d) => (flip ? this.quad(a, d, c, b) : this.quad(a, b, c, d));
     let prev = null;
     for (const s of samples) {
       const ix = s.x;
@@ -90,9 +96,9 @@ class Builder {
         skBot: this.vert(ox, top - SKIRT, oz, s.px, 0, s.pz, s.u, width + SKIRT, 2),
       };
       if (prev) {
-        this.quad(prev.in, prev.out, v.out, v.in);
-        this.quad(prev.curbBot, prev.curbTop, v.curbTop, v.curbBot);
-        this.quad(prev.skTop, prev.skBot, v.skBot, v.skTop);
+        quad(prev.in, prev.out, v.out, v.in);
+        quad(prev.curbBot, prev.curbTop, v.curbTop, v.curbBot);
+        quad(prev.skTop, prev.skBot, v.skBot, v.skTop);
       }
       prev = v;
     }
@@ -261,10 +267,10 @@ export function sidewalkMaterial(tex) {
         `#include <color_fragment>
         vec2 swUv = vec2(vSw.x, vSw.y) / 1.8;
         float curbTop = step(vKind, 0.5) * (1.0 - step(0.17, vSw.y));
-        ${slabs ? 'vec3 slab = texture2D(uSlabA, swUv).rgb;' : 'vec3 slab = vec3(0.55, 0.54, 0.51);'}
-        vec3 granite = vec3(0.42, 0.42, 0.41) * (0.9 + 0.2 * fract(sin(floor(vSw.x / 0.9) * 12.9898) * 43758.5));
+        ${slabs ? 'vec3 slab = texture2D(uSlabA, swUv).rgb * 0.6; // the baked slabs are almost white' : 'vec3 slab = vec3(0.3, 0.29, 0.27);'}
+        vec3 granite = vec3(0.3, 0.3, 0.295) * (0.9 + 0.2 * fract(sin(floor(vSw.x / 0.9) * 12.9898) * 43758.5));
         vec3 swCol = mix(slab, granite, max(curbTop, step(0.5, vKind) * (1.0 - step(1.5, vKind))));
-        swCol = mix(swCol, vec3(0.28, 0.27, 0.25), step(1.5, vKind)); // skirt
+        swCol = mix(swCol, vec3(0.2, 0.19, 0.18), step(1.5, vKind)); // skirt
         diffuseColor.rgb *= swCol;`
       )
       .replace(
@@ -276,7 +282,7 @@ export function sidewalkMaterial(tex) {
         }` : ''}`
       );
   };
-  mat.customProgramCacheKey = () => `sidewalk-${slabs ? 1 : 0}`;
+  mat.customProgramCacheKey = () => `sidewalk-v2-${slabs ? 1 : 0}`;
   return weatherize(mat, { wet: true, snow: true, snowMul: 0.7 });
 }
 

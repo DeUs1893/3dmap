@@ -256,9 +256,9 @@ try {
     console.log(`${name}.png`);
   };
 
-  // slider is minutes-of-day; the app boots at computed dusk
-  const dusk = Number(await page.evaluate(() => document.getElementById('time-slider').value));
-  console.log('dusk minutes:', dusk);
+  // slider is minutes-of-day; the app boots on a summer morning
+  const dusk = 21 * 60 + 15; // shortly before sunset on the default day, 21 June
+  await setTime(dusk);
 
   // Vista: above the old town looking west to the fortress hill
   await teleport([480, 290, 420, -430, 110, 245]);
