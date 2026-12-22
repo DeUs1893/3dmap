@@ -87,7 +87,7 @@ function createRoadMaterial(tex) {
         `#include <project_vertex>
         // roads lie flush in the ground and overlap at junctions: draw them a
         // hair closer to the eye, important ones above minor ones, tracks on top
-        float layer = aRoad.z > 7.5 ? 9.0 : max(0.0, 7.0 - aRoad.z);
+        float layer = aRoad.z > 7.5 ? 9.0 : max(0.0, 7.0 - aRoad.z + 0.1 * min(8.0, aSurf.y));
         mvPosition.xyz *= 0.9995 - layer * 0.00007;
         gl_Position = projectionMatrix * mvPosition;`
       );
@@ -208,7 +208,7 @@ function createRoadMaterial(tex) {
         }`
       );
   };
-  mat.customProgramCacheKey = () => `roads-${T ? 'tex' : 'proc'}-v5`;
+  mat.customProgramCacheKey = () => `roads-${T ? 'tex' : 'proc'}-v6`;
   // roads read as plowed: thinner, patchier snow than roofs and meadows
   return weatherize(mat, { snow: true, snowMul: 0.55, wet: true });
 }
@@ -247,7 +247,7 @@ function sideVectors(pts) {
 
 /**
  * A road lying in the ground: points close enough together that both edges
- * follow it within 2 cm, no more than needed on even stretches.
+ * follow it within 1 cm, no more than needed on even stretches.
  * Returns { pts, ys: [right edge, left edge][] }.
  */
 function layOnGround(piece, half, lift) {
@@ -264,7 +264,7 @@ function layOnGround(piece, half, lift) {
     if (Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) > 0.02 * Math.hypot(b.x - a.x, b.y - a.y)) keep[i] = 1;
   }
   const split = (from, to) => {
-    let worst = 0.02;
+    let worst = 0.01;
     let at = -1;
     const len = pts[from].distanceTo(pts[to]) || 1;
     for (let i = from + 1; i < to; i++) {
@@ -287,6 +287,11 @@ function layOnGround(piece, half, lift) {
   }
   return { pts: pts.filter((_, i) => keep[i]), ys: ys.filter((_, i) => keep[i]) };
 }
+
+// Where two roads overlap, the more important one lies on top, then the wider
+// one: half a centimeter per rank decides it up close, the shader's depth
+// layers further away.
+const ribbonLift = (road) => ROAD_LIFT + 0.005 * (1.5 - road.rank) + 0.001 * Math.min(8, road.width / 2);
 
 /** @param ys height per point, or [right, left] per point */
 function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneInfo = NO_LANES, surfInfo = NO_SURF) {
@@ -448,7 +453,7 @@ export function buildRoads(roads, rails, tex = null) {
       if (pts.length < 2) continue;
       let ys;
       if (road.bridge) ys = pathHeights(pts, road);
-      else ({ pts, ys } = layOnGround(piece, road.width / 2, ROAD_LIFT));
+      else ({ pts, ys } = layOnGround(piece, road.width / 2, ribbonLift(road)));
       const color = ROAD_COLORS[road.rank] ?? ROAD_COLORS[5];
       let laneInfo = NO_LANES;
       if (road.tags && isCarRoad(road.tags)) {
