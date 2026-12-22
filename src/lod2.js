@@ -10,6 +10,7 @@ import { chunkMesh } from './chunks.js';
 import { createBuildingMaterial, isStone, windowsAllowed } from './buildings.js';
 import { projectRing, pointInRing } from './polyutil.js';
 import { dopAlbedo } from './dop.js';
+import { ROAD_LIFT } from './roadlayout.js';
 
 const WALL_PALETTE = [0xc9b896, 0xbfae90, 0xd2c2a4, 0xb3a288, 0xc4ad9d, 0xa9ab97, 0xcbb6a8, 0xbdb09a].map(
   (c) => new THREE.Color(c)
@@ -303,7 +304,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
     // row houses — otherwise their differing window patterns z-fight as dither
     const jx = (hash01(Math.round(b.cx * 17 + b.cz * 5)) - 0.5) * 0.06;
     const jz = (hash01(Math.round(b.cx * 3 + b.cz * 29)) - 0.5) * 0.06;
-    const yShift = minGround - b.minH - 0.4;
+    const yShift = minGround - b.minH - 0.75;
     let flood = 0;
     for (const lm of landmarkPts) {
       const d = Math.hypot(b.cx - lm.x, b.cz - lm.z);
@@ -349,7 +350,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       extra[i * 4 + 2] = flood * (isWall ? 1 : 0.7);
       extra[i * 4 + 3] = isWall ? eaveForWindows : roofs ? roofs.edges[Math.floor(i / 3)] : 0;
       style[i] = st;
-      gnd[i] = isWall ? groundY(pos[i * 3], pos[i * 3 + 2]) + 0.4 : 0;
+      gnd[i] = isWall ? groundY(pos[i * 3], pos[i * 3 + 2]) + ROAD_LIFT : 0;
     }
     for (let t = b.s; t + 2 < b.s + b.n; t += 3) if (!qFlag[t]) setEdgeDistances(edge, pos, t);
     if (roofs) alignFlatRoofs(pos, win, qPos, qFlag, b);

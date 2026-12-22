@@ -3,7 +3,7 @@
 // tram stops, parking, homes and landmarks, plus the road crossings where
 // pedestrians interact with cars (junction mouths, zebras, pedestrian lights).
 import { project, getMapRect } from '../geo.js';
-import { isCarRoad, isFootRoad } from '../roadlayout.js';
+import { isCarRoad, isFootRoad, ROAD_LIFT, CURB_H } from '../roadlayout.js';
 import { sidewalkSides } from './network.js';
 import { makePolyline, samplePose } from './geom.js';
 import { LANDMARKS } from '../config.js';
@@ -114,16 +114,15 @@ export function buildPedNetwork(data, groundY, roadNet, tramNet = null, opts = {
       // height: bridges ride their deck arch, sidewalks sit a little below the ribbon
       let ys;
       if (pc.road.bridge) {
-        const y0 = groundY(xs[0], zs[0]) + 0.4;
-        const y1 = groundY(xs[xs.length - 1], zs[zs.length - 1]) + 0.4;
+        const y0 = groundY(xs[0], zs[0]) + ROAD_LIFT;
+        const y1 = groundY(xs[xs.length - 1], zs[zs.length - 1]) + ROAD_LIFT;
         const pl0 = makePolyline(xs, zs, xs.map(() => 0));
         ys = Array.from(pl0.cum, (c) => {
           const t = pl0.len > 0 ? c / pl0.len : 0;
           return y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * 1.6;
         });
       } else {
-        // sidewalks: road surface (+0.4) plus the curb (streetscape.js CURB_H)
-        ys = xs.map((x, k) => groundY(x, zs[k]) + (pc.car ? 0.54 : 0.42));
+        ys = xs.map((x, k) => groundY(x, zs[k]) + ROAD_LIFT + (pc.car ? CURB_H : 0));
       }
       const pl = makePolyline(xs, zs, ys);
       if (pl.len < 1) continue;

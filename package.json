@@ -15,7 +15,7 @@
     "bake-terrain": "node tools/bake-terrain.mjs",
     "bake-horizon": "node tools/bake-horizon.mjs",
     "bake-osm": "node tools/bake-osm.mjs",
-    "test": "node test/smoke.mjs",
+    "test": "node test/smoke.mjs && node test/ground.mjs",
     "bake-lod2": "node tools/bake-lod2.mjs",
     "bake-roofs": "node tools/bake-roofs.mjs",
     "bake-trees": "node tools/bake-trees.mjs",

@@ -5,22 +5,16 @@
 // stop lines at the signalized approaches.
 import * as THREE from 'three';
 import { samplePose } from './sim/geom.js';
+import { CURB_H, SIDEWALK_WIDTH, hasSidewalk } from './roadlayout.js';
 import { weatherize } from './weather.js';
 import { COTANGENT_GLSL } from './textures.js';
 
-export const CURB_H = 0.14; // sidewalk top above the road surface
-const SKIRT = 0.7;
-
-function sidewalkWidth(L) {
-  if (L.rank <= 1) return 3.0;
-  if (L.rank === 2) return 2.6;
-  return 2.2;
-}
+const SKIRT = 0.5;
 
 /** has this link a car-road sidewalk at all? */
 function eligible(L) {
   if (L.internal || L.tunnel || L.bridge) return false;
-  if (!/^(primary|secondary|tertiary|unclassified|residential|primary_link|secondary_link|tertiary_link)$/.test(L.hw)) return false;
+  if (!hasSidewalk({ highway: L.hw })) return false;
   return L.pl && L.pl.len > 2;
 }
 
@@ -35,7 +29,9 @@ function setbacks(net, L) {
 }
 
 class Builder {
-  constructor() {
+  /** @param groundY the outer edge follows the ground wherever that is nearly level with the curb */
+  constructor(groundY) {
+    this.groundY = groundY;
     this.pos = [];
     this.nor = [];
     this.uv = [];
@@ -57,6 +53,10 @@ class Builder {
    * (px, pz) the unit direction from the curb edge outward, plus u (meters)
    */
   band(samples, width) {
+    const outer = (s, ox, oz) => {
+      const top = s.y + CURB_H;
+      return Math.max(top - 0.12, Math.min(top + 0.2, this.groundY(ox, oz) + 0.015));
+    };
     // close both ends: a band that stops at a side street shows its cross-section
     for (const [s, sgn] of [[samples[0], -1], [samples[samples.length - 1], 1]]) {
       const o = samples.length > 1 ? (sgn < 0 ? samples[1] : samples[samples.length - 2]) : s;
@@ -68,10 +68,11 @@ class Builder {
       const top = s.y + CURB_H;
       const ox = s.x + s.px * width;
       const oz = s.z + s.pz * width;
-      const a = this.vert(s.x, s.y - 0.05, s.z, nx, 0, nz, s.u, -0.2, 1);
+      const a = this.vert(s.x, s.y - 0.12, s.z, nx, 0, nz, s.u, -0.2, 1);
       const b = this.vert(s.x, top, s.z, nx, 0, nz, s.u, 0, 1);
-      const c = this.vert(ox, top, oz, nx, 0, nz, s.u, 0, 1);
-      const d = this.vert(ox, top - SKIRT, oz, nx, 0, nz, s.u, -0.2, 1);
+      const oy = outer(s, ox, oz);
+      const c = this.vert(ox, oy, oz, nx, 0, nz, s.u, 0, 1);
+      const d = this.vert(ox, oy - SKIRT, oz, nx, 0, nz, s.u, -0.2, 1);
       this.idx.push(a, b, c, a, c, d, a, c, b, a, d, c);
     }
     // on the left side of a road the band runs the other way round: turn the
@@ -87,13 +88,14 @@ class Builder {
       const ox = s.x + s.px * width;
       const oz = s.z + s.pz * width;
       const top = s.y + CURB_H;
+      const oy = outer(s, ox, oz);
       const v = {
-        curbBot: this.vert(ix, s.y - 0.05, iz, -s.px, 0, -s.pz, s.u, -0.2, 1),
+        curbBot: this.vert(ix, s.y - 0.12, iz, -s.px, 0, -s.pz, s.u, -0.2, 1),
         curbTop: this.vert(ix, top, iz, -s.px, 0, -s.pz, s.u, 0, 1),
         in: this.vert(ix, top, iz, 0, 1, 0, s.u, 0, 0),
-        out: this.vert(ox, top, oz, 0, 1, 0, s.u, width, 0),
-        skTop: this.vert(ox, top, oz, s.px, 0, s.pz, s.u, width, 2),
-        skBot: this.vert(ox, top - SKIRT, oz, s.px, 0, s.pz, s.u, width + SKIRT, 2),
+        out: this.vert(ox, oy, oz, 0, 1, 0, s.u, width, 0),
+        skTop: this.vert(ox, oy, oz, s.px, 0, s.pz, s.u, width, 2),
+        skBot: this.vert(ox, oy - SKIRT, oz, s.px, 0, s.pz, s.u, width + SKIRT, 2),
       };
       if (prev) {
         quad(prev.in, prev.out, v.out, v.in);
@@ -131,7 +133,7 @@ function sideSamples(pl, from, to, off) {
 }
 
 export function buildSidewalks(net, groundY) {
-  const B = new Builder();
+  const B = new Builder(groundY);
   const nodeEnds = new Map(); // node → [{ ang, right: end|null, left: end|null }]
   const pushEnd = (node, entry) => {
     if (!nodeEnds.has(node)) nodeEnds.set(node, []);
@@ -142,7 +144,7 @@ export function buildSidewalks(net, groundY) {
     if (!eligible(L)) continue;
     const pl = L.pl;
     const half = L.width / 2;
-    const sw = sidewalkWidth(L);
+    const sw = SIDEWALK_WIDTH(L.rank);
     const [sa, sb] = setbacks(net, L);
     const from = Math.min(sa, pl.len / 2 - 0.5);
     const to = Math.max(pl.len - sb, pl.len / 2 + 0.5);

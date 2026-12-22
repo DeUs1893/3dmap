@@ -4,11 +4,10 @@ import { getMapRect, project } from './geo.js';
 import { groundY } from './terrain.js';
 import { projectRing, densifyPath, clipPathToRect } from './polyutil.js';
 import { weatherize } from './weather.js';
-import { isCarRoad, roadLayout } from './roadlayout.js';
+import { isCarRoad, roadLayout, ROAD_LIFT } from './roadlayout.js';
+import { ROAD_RECT_MARGIN } from './groundfield.js';
 import { COTANGENT_GLSL } from './textures.js';
 
-// roads are clipped this far outside the data bbox (the traffic network uses the same)
-export const ROAD_RECT_MARGIN = 450;
 const NO_LANES = [0, 0, 0];
 const NO_SURF = [-1, 0];
 
@@ -41,7 +40,7 @@ const PARAPET = new THREE.Color(0x6e6557);
 const PIER = new THREE.Color(0x55503f);
 const RAIL_COLOR = new THREE.Color(0x2e2f33);
 const BALLAST = new THREE.Color(0x6a6158);
-const SKIRT = new THREE.Color(0x7d776c); // edge of a path standing proud of the slope
+const SKIRT = new THREE.Color(0x4f4d47); // edge of a road where the ground lies lower
 const RANK_TRAM = 8; // track set flush into the street
 const RANK_RAIL = 9; // ballasted railway track
 const MARKT = project(9.9289, 49.7941);
@@ -82,6 +81,15 @@ function createRoadMaterial(tex) {
         vRoad = aRoad;
         vLane = aLane;
         vSurf = aSurf;`
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        // roads lie flush in the ground and overlap at junctions: draw them a
+        // hair closer to the eye, important ones above minor ones, tracks on top
+        float layer = aRoad.z > 7.5 ? 9.0 : max(0.0, 7.0 - aRoad.z);
+        mvPosition.xyz *= 0.9995 - layer * 0.00007;
+        gl_Position = projectionMatrix * mvPosition;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -192,6 +200,7 @@ function createRoadMaterial(tex) {
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
+        if (vLane.z < -0.5) normal = normalize(vNormal); // the edge is lit from above on both sides
         if (rdTex) {
           mat3 rdTbn = cotangentFrame(normal, -vViewPosition, rdTexUv);
           float rdNear = 1.0 - smoothstep(60.0, 260.0, length(vViewPosition));
@@ -199,20 +208,20 @@ function createRoadMaterial(tex) {
         }`
       );
   };
-  mat.customProgramCacheKey = () => `roads-${T ? 'tex' : 'proc'}-v3`;
+  mat.customProgramCacheKey = () => `roads-${T ? 'tex' : 'proc'}-v5`;
   // roads read as plowed: thinner, patchier snow than roofs and meadows
   return weatherize(mat, { snow: true, snowMul: 0.55, wet: true });
 }
 
 /**
- * Computes deck heights for a densified path. Bridges span level between
+ * Heights along the middle of a densified path. Bridges span level between
  * their abutments with a slight arch; normal roads follow the terrain.
  */
 export function pathHeights(pts, road) {
   const ys = new Array(pts.length);
   if (road.bridge && pts.length >= 2) {
-    const y0 = groundY(pts[0].x, pts[0].y) + 0.4;
-    const y1 = groundY(pts[pts.length - 1].x, pts[pts.length - 1].y) + 0.4;
+    const y0 = groundY(pts[0].x, pts[0].y) + ROAD_LIFT;
+    const y1 = groundY(pts[pts.length - 1].x, pts[pts.length - 1].y) + ROAD_LIFT;
     const lengths = [0];
     for (let i = 1; i < pts.length; i++) lengths.push(lengths[i - 1] + pts[i].distanceTo(pts[i - 1]));
     const total = lengths[lengths.length - 1] || 1;
@@ -221,11 +230,65 @@ export function pathHeights(pts, road) {
       ys[i] = y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * 1.6;
     }
   } else {
-    for (let i = 0; i < pts.length; i++) ys[i] = groundY(pts[i].x, pts[i].y) + 0.4;
+    for (let i = 0; i < pts.length; i++) ys[i] = groundY(pts[i].x, pts[i].y) + ROAD_LIFT;
   }
   return ys;
 }
 
+/** unit vectors to the right of a path at every point (miter-averaged) */
+function sideVectors(pts) {
+  return pts.map((_, i) => {
+    const a = pts[Math.max(0, i - 1)];
+    const b = pts[Math.min(pts.length - 1, i + 1)];
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { x: -(b.y - a.y) / len, z: (b.x - a.x) / len };
+  });
+}
+
+/**
+ * A road lying in the ground: points close enough together that both edges
+ * follow it within 2 cm, no more than needed on even stretches.
+ * Returns { pts, ys: [right edge, left edge][] }.
+ */
+function layOnGround(piece, half, lift) {
+  const pts = densifyPath(piece, 3);
+  const side = sideVectors(pts);
+  const ys = pts.map((p, i) => [1, -1].map((s) => groundY(p.x + side[i].x * half * s, p.y + side[i].z * half * s) + lift));
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  // bends stay
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1];
+    const b = pts[i + 1];
+    const c = pts[i];
+    if (Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) > 0.02 * Math.hypot(b.x - a.x, b.y - a.y)) keep[i] = 1;
+  }
+  const split = (from, to) => {
+    let worst = 0.02;
+    let at = -1;
+    const len = pts[from].distanceTo(pts[to]) || 1;
+    for (let i = from + 1; i < to; i++) {
+      const t = pts[from].distanceTo(pts[i]) / len;
+      for (const s of [0, 1]) {
+        const e = Math.abs(ys[i][s] - ys[from][s] - (ys[to][s] - ys[from][s]) * t);
+        if (e > worst) [worst, at] = [e, i];
+      }
+    }
+    if (at < 0) return;
+    keep[at] = 1;
+    split(from, at);
+    split(at, to);
+  };
+  let last = 0;
+  for (let i = 1; i < pts.length; i++) {
+    if (!keep[i]) continue;
+    split(last, i);
+    last = i;
+  }
+  return { pts: pts.filter((_, i) => keep[i]), ys: ys.filter((_, i) => keep[i]) };
+}
+
+/** @param ys height per point, or [right, left] per point */
 function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneInfo = NO_LANES, surfInfo = NO_SURF) {
   const { pos, col, idx, road, lane, surf } = arrays;
   const n = pts.length;
@@ -233,21 +296,15 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
   const half = width / 2;
   const start = pos.length / 3;
 
+  const side = sideVectors(pts);
   let u = 0;
   for (let i = 0; i < n; i++) {
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(n - 1, i + 1)];
-    let dx = next.x - prev.x;
-    let dz = next.y - prev.y;
-    const len = Math.hypot(dx, dz) || 1;
-    dx /= len;
-    dz /= len;
-    // perpendicular in xz
-    const px = -dz;
-    const pz = dx;
+    const px = side[i].x;
+    const pz = side[i].z;
+    const [yr, yl] = Array.isArray(ys[i]) ? ys[i] : [ys[i], ys[i]];
     if (i > 0) u += pts[i].distanceTo(pts[i - 1]);
-    pos.push(pts[i].x + px * half, ys[i], pts[i].y + pz * half);
-    pos.push(pts[i].x - px * half, ys[i], pts[i].y - pz * half);
+    pos.push(pts[i].x + px * half, yr, pts[i].y + pz * half);
+    pos.push(pts[i].x - px * half, yl, pts[i].y - pz * half);
     col.push(color.r, color.g, color.b, color.r, color.g, color.b);
     road.push(u, 1, rank, u, -1, rank);
     lane.push(...laneInfo, ...laneInfo);
@@ -259,8 +316,8 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
   }
 
   if (!withSkirts) {
-    // curb skirts down into the terrain so the draped deck never floats
-    // visibly at eye level
+    // skirts down into the terrain: far away the ground is drawn coarser and
+    // dips below the roads
     for (const side of [0, 1]) {
       const s0 = pos.length / 3;
       for (let i = 0; i < n; i++) {
@@ -268,13 +325,14 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
         const x = pos[topIdx];
         const y = pos[topIdx + 1];
         const z = pos[topIdx + 2];
-        pos.push(x, y, z, x, y - 1.4, z);
+        arrays.edge[pos.length / 3] = arrays.edge[pos.length / 3 + 1] = 1;
+        pos.push(x, y, z, x, y - 0.8, z);
         col.push(
           SKIRT.r, SKIRT.g, SKIRT.b,
           SKIRT.r * 0.6, SKIRT.g * 0.6, SKIRT.b * 0.6
         );
         road.push(0, 0, 7, 0, 0, 7);
-        lane.push(0, 0, 0, 0, 0, 0);
+        lane.push(0, 0, -1, 0, 0, -1);
         surf.push(-1, 0, -1, 0);
       }
       for (let i = 0; i < n - 1; i++) {
@@ -376,18 +434,18 @@ function appendPiers(arrays, pts, ys, width) {
 }
 
 export function buildRoads(roads, rails, tex = null) {
-  const arrays = { pos: [], col: [], idx: [], road: [], lane: [], surf: [] };
-  const trafficPaths = [];
-  const tramPaths = [];
+  const arrays = { pos: [], col: [], idx: [], road: [], lane: [], surf: [], edge: [] };
   const rect = getMapRect(ROAD_RECT_MARGIN);
 
   const statueSpots = [];
   for (const road of roads) {
     if (road.tunnel) continue;
     for (const piece of clipPathToRect(projectRing(road.path), rect)) {
-      const pts = densifyPath(piece, 9);
+      let pts = densifyPath(piece, 9);
       if (pts.length < 2) continue;
-      const ys = pathHeights(pts, road);
+      let ys;
+      if (road.bridge) ys = pathHeights(pts, road);
+      else ({ pts, ys } = layOnGround(piece, road.width / 2, ROAD_LIFT));
       const color = ROAD_COLORS[road.rank] ?? ROAD_COLORS[5];
       let laneInfo = NO_LANES;
       if (road.tags && isCarRoad(road.tags)) {
@@ -401,18 +459,17 @@ export function buildRoads(roads, rails, tex = null) {
           collectStatueSpots(statueSpots, pts, ys, road.width);
         }
       }
-      if (road.rank <= 2) trafficPaths.push({ pts, ys });
     }
   }
 
   for (const rail of rails) {
     for (const piece of clipPathToRect(projectRing(rail.path), rect)) {
-      const pts = densifyPath(piece, 12);
+      let pts = densifyPath(piece, 12);
       if (pts.length < 2) continue;
       // on bridges the track rides the deck arch (as the trams do)
-      const ys = rail.bridge
-        ? pathHeights(pts, { bridge: true }).map((y) => y + 0.1)
-        : pts.map((p) => groundY(p.x, p.y) + 0.5);
+      let ys;
+      if (rail.bridge) ys = pathHeights(pts, { bridge: true }).map((y) => y + 0.02);
+      else ({ pts, ys } = layOnGround(piece, rail.tram ? 1.2 : 1.8, ROAD_LIFT + 0.02));
       if (rail.tram) {
         // the track bed follows the street: setts in the old town, asphalt outside
         const mid = pts[pts.length >> 1];
@@ -421,7 +478,6 @@ export function buildRoads(roads, rails, tex = null) {
       } else {
         appendRibbon(arrays, pts, ys, 3.6, BALLAST, false, RANK_RAIL, NO_LANES, [-1, 1.8]);
       }
-      if (rail.tram) tramPaths.push({ pts, ys });
     }
   }
 
@@ -433,12 +489,15 @@ export function buildRoads(roads, rails, tex = null) {
   geo.setAttribute('aSurf', new THREE.Float32BufferAttribute(arrays.surf, 2));
   geo.setIndex(arrays.idx);
   geo.computeVertexNormals();
+  // light the few centimeters of edge like the road, or it draws a black outline
+  const nor = geo.attributes.normal;
+  for (let i = 0; i < nor.count; i++) if (arrays.edge[i]) nor.setXYZ(i, 0, 1, 0);
 
   const mat = createRoadMaterial(tex);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'roads';
-  return { mesh, trafficPaths, tramPaths, statues: buildStatues(statueSpots) };
+  return { mesh, statues: buildStatues(statueSpots) };
 }
 
 // The Alte Mainbrücke's twelve bridge saints, alternating sides every ~16 m

@@ -4,7 +4,9 @@
 import { getMapRect } from '../geo.js';
 import { groundY } from '../terrain.js';
 import { projectRing, densifyPath, clipPathToRect } from '../polyutil.js';
-import { pathHeights, ROAD_RECT_MARGIN } from '../roads.js';
+import { pathHeights } from '../roads.js';
+import { ROAD_RECT_MARGIN } from '../groundfield.js';
+import { ROAD_LIFT } from '../roadlayout.js';
 import { samplePose } from '../sim/geom.js';
 
 const CELL = 60;
@@ -113,7 +115,7 @@ export class DriveWorld {
    * deck far above it is a bridge we are passing under, not one we are on.
    */
   surfaceY(x, z, fromY = Infinity) {
-    const g = groundY(x, z) + 0.4;
+    const g = groundY(x, z) + ROAD_LIFT;
     const d = this.deckY(x, z);
     if (d !== null && d > g && d < fromY + 2.2) return d;
     return g;

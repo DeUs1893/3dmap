@@ -15,7 +15,7 @@
 // Runs on the main thread (needs terrain heights); the result is plain data
 // that is structured-cloned to the simulation worker.
 import { project, getMapRect } from '../geo.js';
-import { isCarRoad, roadLayout, laneOffset, speedLimit } from '../roadlayout.js';
+import { isCarRoad, roadLayout, laneOffset, speedLimit, ROAD_LIFT } from '../roadlayout.js';
 import {
   makePolyline,
   reversePolyline,
@@ -29,7 +29,6 @@ import {
 // them, so the network is cut slightly inside the bbox: every road leaving
 // the city ends in a gate instead of a dead end in the margin.
 export const SIM_RECT_MARGIN = -15;
-const ROAD_Y = 0.4; // ribbons sit this far above the terrain (roads.js)
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -59,8 +58,8 @@ function bridgeHeights(groundY) {
   return (pts, total) => {
     const first = pts[0];
     const last = pts[pts.length - 1];
-    const y0 = groundY(first.x, first.z) + ROAD_Y;
-    const y1 = groundY(last.x, last.z) + ROAD_Y;
+    const y0 = groundY(first.x, first.z) + ROAD_LIFT;
+    const y1 = groundY(last.x, last.z) + ROAD_LIFT;
     return (d) => {
       const t = total > 0 ? d / total : 0;
       return y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * 1.6;
@@ -173,7 +172,7 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
     if (idx === undefined) {
       idx = nodes.length;
       nodeIndex.set(p.id, idx);
-      nodes.push({ id: p.id, x: p.x, z: p.z, y: groundY(p.x, p.z) + ROAD_Y, links: [], boundary: !!p.boundary, signal: -1 });
+      nodes.push({ id: p.id, x: p.x, z: p.z, y: groundY(p.x, p.z) + ROAD_LIFT, links: [], boundary: !!p.boundary, signal: -1 });
     }
     return idx;
   };
@@ -213,7 +212,7 @@ export function buildRoadNetwork(data, groundY, opts = {}) {
         ds.push(seg[k].d);
         ids.push(seg[k].id);
       }
-      const ys = xs.map((x, k) => (pc.arch ? pc.arch(ds[k]) : groundY(x, zs[k]) + ROAD_Y));
+      const ys = xs.map((x, k) => (pc.arch ? pc.arch(ds[k]) : groundY(x, zs[k]) + ROAD_LIFT));
       const pl = makePolyline(xs, zs, ys);
       if (pl.len < 0.5) continue;
       const a = nodeAt(seg[0]);

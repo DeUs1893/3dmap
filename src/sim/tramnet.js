@@ -5,8 +5,9 @@
 import { project, getMapRect } from '../geo.js';
 import { makePolyline, samplePose } from './geom.js';
 import { SIM_RECT_MARGIN } from './network.js';
+import { ROAD_LIFT } from '../roadlayout.js';
 
-const RAIL_Y = 0.5; // rail ribbon height above terrain (roads.js)
+const RAIL_Y = ROAD_LIFT + 0.02; // the rails lie flush in the street
 
 function wayGeometry(rail, groundY) {
   const pts = rail.path.map(([lon, lat]) => project(lon, lat));
