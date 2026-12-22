@@ -4,7 +4,8 @@ Eine interaktive, frei begehbare 3D-Karte von Würzburg im Browser — gebaut au
 
 - **Gebäude, Straßen, Brücken, Main, Parks & Weinberge** live von [OpenStreetMap](https://www.openstreetmap.org) (Overpass API), mit echten Gebäudehöhen wo vorhanden
 - **Echtes Geländemodell** (Mapzen/AWS Terrain Tiles) — die Festung Marienberg thront wirklich ~85 m über dem Maintal
-- **Stimmungsvolles Rendering**: Tageszeit-Regler (Tag → Dämmerung → Nacht), prozedural beleuchtete Fenster, Straßenlaternen, fließender Verkehr, animiertes Wasser mit Sonnen-/Mondglitzern, Bloom, Nebel, Sternenhimmel
+- **Echter Horizont**: Hügel, Wälder, Felder und Orte bis 24 km um die Stadt
+- **Stimmungsvolles Rendering**: berechneter Himmel mit Dunst, gestaffelte Sonnenschatten, Regler für Tageszeit und Tag im Jahr, prozedural beleuchtete Fenster, Straßenlaternen, fließender Verkehr, animiertes Wasser mit Sonnen-/Mondglitzern, Bloom, Nebel, Sternenhimmel
 - **Wettersystem**: Klar, Regen, Gewitter (mit Blitzen), Schneedecke auf Dächern und Hängen, Bodennebel — inklusive nasser, spiegelnder Straßen und GPU-Partikeln
 - **Kino-Tour**: automatische Kamerafahrt über alle 11 Sehenswürdigkeiten mit Letterbox und Untertiteln
 - **Miniatur-Modus**: Tilt-Shift-Fokus auf Knopfdruck (Taste `T`) für den Modellbahn-Look
@@ -46,12 +47,13 @@ npm run preview    # Build lokal testen
 | Boost | — | `Shift` |
 
 Klick auf ein Label oder einen Eintrag in der Seitenleiste fliegt die Kamera zur Sehenswürdigkeit.
-Der Regler oben rechts blendet zwischen Nachmittag, Dämmerung und Nacht.
+Der Regler oben rechts stellt die Uhrzeit, der Tag im Jahr steht in den Einstellungen.
 
 ## Architektur
 
 ```
 tools/bake-terrain.mjs   Heightmap-Baker (AWS Terrain Tiles → public/data/terrain.bin)
+tools/bake-horizon.mjs   Umland bis 24 km (Terrain Tiles + ESA WorldCover → public/data/horizon.*)
 tools/screenshot.mjs     Headless-Screenshot-Harness (Puppeteer, synthetische Stadt)
 tools/bake-osm.mjs       OSM-Snapshot (public/data/osm.json) statt Live-Overpass
 tools/blender/           Asset-Fabrik für Blender (Fahrzeuge, Tram, Laternen, Ampel)
@@ -65,7 +67,12 @@ src/
   water.js      Main: Wasserspiegel, Flussbett-Absenkung, Wellen-Shader
   greenery.js   Grünflächen + instanzierte Bäume
   lights.js     Straßenlaternen + animierte Autolichter
-  sky.js        Himmel, Sonne/Mond, Nebel, Tageszeit-Keyframes + Wetter-Overlay
+  lighting.js   Kaskadierte Sonnenschatten + Dunst (Shader-Chunks)
+  skymodel.js   Himmelsfarbe aus Lichtstreuung in der Atmosphäre
+  sky.js        Himmel, Sonne/Mond, Tageszeit-Keyframes + Wetter-Overlay
+  sun.js        Sonnenstand, Tag im Jahr
+  horizon.js    Umland bis 24 km
+  chunks.js     Blockaufteilung + Sichtfeld-Filter
   weather.js    Wetterpresets, Regen-/Schneepartikel, Nässe-/Schnee-Shader, Blitze
   tour.js       Kino-Tour über die Sehenswürdigkeiten
   birds.js      Vogelschwärme (instanziert, Flügelschlag im Vertex-Shader)
@@ -141,3 +148,4 @@ Erhöhen von `OSM_CACHE_KEY` in `src/config.js`.
 
 Code: MIT. Kartendaten © [OpenStreetMap-Mitwirkende](https://www.openstreetmap.org/copyright) (ODbL).
 Gelände: [Mapzen Terrain Tiles / AWS Open Data](https://registry.opendata.aws/terrain-tiles/).
+Umland: © [ESA WorldCover](https://esa-worldcover.org/) 2021 (CC BY 4.0), enthält veränderte Copernicus-Sentinel-Daten.

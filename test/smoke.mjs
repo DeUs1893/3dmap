@@ -428,6 +428,28 @@ ${surf('GroundSurface', [
   console.log(`ok landmarks: ${Object.keys(names).length} labels sit on their buildings`);
 }
 
+// --- sidewalks face up on both sides of the road ---
+{
+  const { buildSidewalks } = await import('../src/streetscape.js');
+  const { buildRoadNetwork } = await import('../src/sim/network.js');
+  const osm = parseOSM(JSON.parse(readFileSync('public/data/osm.json')));
+  const { geo } = buildSidewalks(buildRoadNetwork(osm, groundY), groundY);
+  const P = geo.attributes.position.array;
+  const kind = geo.attributes.aKind.array;
+  const I = geo.index.array;
+  let up = 0;
+  let down = 0;
+  for (let t = 0; t < I.length; t += 3) {
+    if (kind[I[t]] !== 0) continue;
+    const [a, b, c] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3];
+    const ny = (P[b + 2] - P[a + 2]) * (P[c] - P[a]) - (P[b] - P[a]) * (P[c + 2] - P[a + 2]);
+    if (ny > 1e-4) up++;
+    else if (ny < -1e-4) down++;
+  }
+  assert(down < up * 0.03, `${down} of ${up + down} sidewalk faces point down`);
+  console.log(`ok sidewalks: ${up} faces up, ${down} down`);
+}
+
 // --- block split keeps every triangle; sky model behaves ---
 {
   const THREE = await import('three');

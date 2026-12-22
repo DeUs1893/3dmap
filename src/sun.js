@@ -69,11 +69,14 @@ export function dateAtMinutes(minutes) {
   return new Date(midnight + (Math.round(minutes) - offset) * 60000);
 }
 
-// A pleasant start: long light in the late afternoon, well before dusk
+// A pleasant start: the morning sun lights the fortress and the river front,
+// where the intro flight looks, and the rush hour is on
 export function findStartMinutes(latDeg, lonDeg) {
-  for (let m = 12 * 60; m < 24 * 60; m += 5) {
+  let best = { m: 600, elevation: -90 };
+  for (let m = 6 * 60; m < 13 * 60; m += 5) {
     const { elevation } = sunPosition(dateAtMinutes(m), latDeg, lonDeg);
-    if (elevation < 24) return m;
+    if (elevation > 32) return m;
+    if (elevation > best.elevation) best = { m, elevation };
   }
-  return 17 * 60;
+  return best.m;
 }

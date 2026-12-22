@@ -41,6 +41,7 @@ const PARAPET = new THREE.Color(0x6e6557);
 const PIER = new THREE.Color(0x55503f);
 const RAIL_COLOR = new THREE.Color(0x2e2f33);
 const BALLAST = new THREE.Color(0x6a6158);
+const SKIRT = new THREE.Color(0x7d776c); // edge of a path standing proud of the slope
 const RANK_TRAM = 8; // track set flush into the street
 const RANK_RAIL = 9; // ballasted railway track
 const MARKT = project(9.9289, 49.7941);
@@ -269,8 +270,8 @@ function appendRibbon(arrays, pts, ys, width, color, withSkirts, rank = 7, laneI
         const z = pos[topIdx + 2];
         pos.push(x, y, z, x, y - 1.4, z);
         col.push(
-          color.r * 1.25 + 0.02, color.g * 1.25 + 0.02, color.b * 1.25 + 0.02,
-          color.r * 0.55, color.g * 0.55, color.b * 0.55
+          SKIRT.r, SKIRT.g, SKIRT.b,
+          SKIRT.r * 0.6, SKIRT.g * 0.6, SKIRT.b * 0.6
         );
         road.push(0, 0, 7, 0, 0, 7);
         lane.push(0, 0, 0, 0, 0, 0);

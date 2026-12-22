@@ -21,13 +21,17 @@ npm run test:sim     # 10 min Berufsverkehr ab 8 Uhr, headless
 ## Daten
 
 - `public/data/osm.json` ist ein eingecheckter OSM-Snapshot (`npm run bake-osm`). Die Overpass-API ist zu unzuverlässig, um beim Start davon abzuhängen.
-- `lod2.*` und `terrain-dgm1.*` sind zu groß für Git und gitignored. Lokal erzeugen: `npm run bake-dgm1`, dann `npm run bake-lod2`. Ohne sie nutzt die App OSM-Gebäude und gröberes Gelände, sieht also anders aus.
-- Der CI-Bake dieser beiden Datensätze ist noch nie gelaufen (Stand Dezember 2026).
+- `lod2.*` und `terrain-dgm1.*` sind amtliche Daten und liegen im Repo. Neu erzeugen: `npm run bake-dgm1`, dann `npm run bake-lod2`. Ohne sie nutzt die App OSM-Gebäude und gröberes Gelände, sieht also anders aus.
+- `horizon.*` ist das Umland (Höhen aus Terrain Tiles, Landbedeckung aus ESA WorldCover, CC BY 4.0): `npm run bake-horizon`, dauert Sekunden.
 
 ## Aufbau, soweit nicht in der README
 
 - `src/sim/`: Simulation im Web Worker. `core.js` enthält Fahrverhalten und Kreuzungslogik, `client.js` ist die Brücke zum Hauptthread. Dazu Busse (`busnet.js`, `buses.js`) und Verkehrslage (`trafficmap.js`, Taste V).
 - `src/drive/`: Fahrmodus (Taste E steigt ein und aus). `player.js` Fahrphysik, Kollision, Kamera; `world.js` Brücken, nächste Spur, Durchfahrten; `jobs.js` Kurierfahrten; `caraudio.js` Ton. Der Verkehr reagiert über `Simulation.setPlayer()` auf das Spielerauto.
+- `src/lighting.js`: ersetzt Teile der Three.js-Shader-Chunks für alle Materialien: Sonnenschatten in drei Kaskaden und Dunst mit Höhenabnahme. Muss vor dem ersten Material geladen sein. Nach einem Three.js-Update prüfen, ob die Chunks noch passen (der Import wirft sonst).
+- `src/skymodel.js`, `src/sky.js`: Himmelsfarbe aus Rayleigh-, Mie- und Ozonstreuung als kleine Tabelle, neu berechnet bei Sonnenbewegung. Stadtlichter und Belichtung kommen aus den Keyframes in `sky.js`.
+- `src/chunks.js`: `chunkMesh` teilt statische Ebenen in Blöcke, `ViewCull` filtert Instanzen nach Sichtfeld. `src/horizon.js`: Umland bis 24 km.
+- `src/sun.js`: Tag im Jahr (Standard 21. Juni, Regler in den Einstellungen, vierter Wert im Teilen-Link), immer in deutscher Ortszeit.
 - `src/trees.js`: Blender-Bäume mit Nah-/Fern-LOD. `greenery.js` liefert die Standorte und einfache Ersatzbäume.
 - `src/streetfurniture.js`: Schilder, Bushäuschen, geparkte Autos. `src/streetscape.js`: Gehwege, Bordsteine, Zebrastreifen. `src/groundsurface.js`: Boden nach Landnutzung.
 - `src/buildings.js`: Fassaden-Shader. Der Sockel folgt dem Gelände über das Attribut `aGnd` aus `src/lod2.js`.
@@ -59,6 +63,9 @@ blender -b --factory-startup --python tools/blender/build_trees.py -- public/mod
 ## Fallstricke
 
 - Viele statische Instanzen räumlich in Blöcke teilen und in der Ferne ausblenden. Ein kartenweites `InstancedMesh` senkte die Bildrate von etwa 130 auf 50 fps.
+- Neue statische Ebenen durch `chunkMesh` schicken. Kleinkram mit `castUpToCascade(mesh, 1)` aus der weiten Schattenkaskade nehmen und auf den Layer `NO_MIRROR` legen, damit ihn die Wasserspiegelung nicht zeichnet. Raycaster brauchen dann `layers.enableAll()`.
+- Die drei Richtungslichter sind eine Sonne: nur das erste hat Helligkeit, die anderen liefern Schattenkarten.
+- Flächen mit falscher Umlaufrichtung sind unsichtbar oder in GTAO tiefschwarz. So fehlten lange zwei Drittel der Gehwege.
 - Farbwerte in den Shadern sind linear, nicht sRGB.
 - Masken nie in den Alpha-Kanal legen, sondern als eigene PNGs: Browser multiplizieren Alpha beim Dekodieren vor.
 - `isnan()` wird unter D3D wegoptimiert; mit `floatBitsToUint` prüfen. NaN aus MSAA-Kanten schwärzte sonst über den Bloom halbe Bilder.

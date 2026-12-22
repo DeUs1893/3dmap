@@ -74,6 +74,12 @@ class Builder {
       const d = this.vert(ox, top - SKIRT, oz, nx, 0, nz, s.u, -0.2, 1);
       this.idx.push(a, b, c, a, c, d, a, c, b, a, d, c);
     }
+    // on the left side of a road the band runs the other way round: turn the
+    // faces, or its slabs are culled and only the inside of the skirt shows
+    const f = samples[0];
+    const l = samples[samples.length - 1];
+    const flip = (l.x - f.x) * f.pz - (l.z - f.z) * f.px < 0;
+    const quad = (a, b, c, d) => (flip ? this.quad(a, d, c, b) : this.quad(a, b, c, d));
     let prev = null;
     for (const s of samples) {
       const ix = s.x;
@@ -90,9 +96,9 @@ class Builder {
         skBot: this.vert(ox, top - SKIRT, oz, s.px, 0, s.pz, s.u, width + SKIRT, 2),
       };
       if (prev) {
-        this.quad(prev.in, prev.out, v.out, v.in);
-        this.quad(prev.curbBot, prev.curbTop, v.curbTop, v.curbBot);
-        this.quad(prev.skTop, prev.skBot, v.skBot, v.skTop);
+        quad(prev.in, prev.out, v.out, v.in);
+        quad(prev.curbBot, prev.curbTop, v.curbTop, v.curbBot);
+        quad(prev.skTop, prev.skBot, v.skBot, v.skTop);
       }
       prev = v;
     }
