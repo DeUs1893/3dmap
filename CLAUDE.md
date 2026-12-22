@@ -76,6 +76,7 @@ blender -b --factory-startup --python tools/blender/build_trees.py -- public/mod
 - Farbwerte in den Shadern sind linear, nicht sRGB.
 - Masken nie in den Alpha-Kanal legen, sondern als eigene PNGs: Browser multiplizieren Alpha beim Dekodieren vor.
 - `isnan()` wird unter D3D wegoptimiert; mit `floatBitsToUint` prüfen. NaN aus MSAA-Kanten schwärzte sonst über den Bloom halbe Bilder.
+- Division durch 0 im Shader bleibt in der Software-Darstellung unsichtbar, unter D3D wird die Stelle schwarz (so waren die Schornsteine schwarz, weil sie kein Fassadenraster haben).
 - Simulationsergebnisse streuen stark je nach Seed. Änderungen mit mindestens 3–4 Seeds vergleichen.
 - Verworfen: eine „Höflichkeitsregel“, nach der Wartende den Querstrom anhalten. Sie verdoppelte die Zahl der Hängenbleiber.
 - `src/main.js` hat unter Windows CRLF-Zeilenenden (im Repo LF); Patch-Skripte müssen das berücksichtigen.

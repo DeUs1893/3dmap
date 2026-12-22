@@ -49,11 +49,8 @@ export function colorFromTag(value) {
   try {
     if (/^#?[0-9a-f]{6}$/.test(v)) return new THREE.Color(v.startsWith('#') ? v : `#${v}`);
     if (/^[a-z]+$/.test(v)) {
-      const c = new THREE.Color();
-      // Color.setStyle warns on unknown names and leaves the color untouched
-      const marker = c.getHex();
-      c.setStyle(v);
-      if (c.getHex() !== marker || v === 'white') return c;
+      // the map data has typos ("yelow") and values like "transparent"
+      return Object.hasOwn(THREE.Color.NAMES, v) ? new THREE.Color(v) : null;
     }
   } catch {
     /* unparseable tag */
@@ -267,7 +264,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
             #ifdef USE_GND
             // grid of this facade (layoutFacades in lod2.js)
             float wallLen = vEdge.x;
-            vec2 bay = vec2(vEdge.y, vEdge.z);
+            vec2 bay = max(vEdge.yz, vec2(1.0)); // chimneys carry no grid: 0 / 0 = NaN = black pixels on D3D
             float eave = vEdge.w;
             float foot = vExtra.w - 1.0;
             float bays = max(1.0, floor((wallLen - 0.3) / bay.x + 0.02));
@@ -596,7 +593,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
       );
     mat.userData.shader = shader;
   };
-  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}-v10`;
+  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}-v11`;
   return weatherize(mat, { snow: true, wet: true });
 }
 

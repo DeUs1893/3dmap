@@ -6,7 +6,8 @@ import { hash01 } from './geo.js';
 
 const FASCIA = new THREE.Color(0x4a4640);
 const SOFFIT = new THREE.Color(0xa79a86);
-const BRICK = [0x8a5542, 0x7a4a3c, 0x9a8f82, 0x8f8478].map((c) => new THREE.Color(c));
+const BRICK = [0x9c6650, 0x8f5c4a, 0xa89d8f, 0x9d9286].map((c) => new THREE.Color(c));
+const CROWN = new THREE.Color(0xb3aca0); // mortar bed on top of a chimney
 
 export class RoofDetails {
   constructor() {
@@ -79,15 +80,19 @@ export class RoofDetails {
       const l = 0.35 + 0.35 * h; // half length along the ridge
       const w = 0.28;
       const c = BRICK[Math.floor(h * 17) % BRICK.length];
-      const base = this.pos.length / 3;
-      for (const y of [top - 2.6, top]) {
-        for (const [p, q] of [[-l, -w], [l, -w], [l, w], [-l, w]]) this.#vert(cx + dx * p - dz * q, y, cz + dz * p + dx * q, c, 1, seed);
-      }
+      const corner = ([p, q], y, color) => this.#vert(cx + dx * p - dz * q, y, cz + dz * p + dx * q, color, 1, seed);
+      const plan = [[-l, -w], [l, -w], [l, w], [-l, w]];
+      // own corners per face: shared ones get slanted normals, which GTAO turns dark
       for (let i = 0; i < 4; i++) {
-        const j = (i + 1) % 4;
-        this.idx.push(base + i, base + i + 4, base + j, base + j, base + i + 4, base + j + 4);
+        const [p, q] = [plan[i], plan[(i + 1) % 4]];
+        const v = corner(p, top - 2.6, c);
+        corner(p, top, c);
+        corner(q, top - 2.6, c);
+        corner(q, top, c);
+        this.idx.push(v, v + 1, v + 2, v + 2, v + 1, v + 3);
       }
-      this.idx.push(base + 4, base + 7, base + 5, base + 5, base + 7, base + 6);
+      const v = plan.map((p) => corner(p, top, CROWN))[0];
+      this.idx.push(v, v + 3, v + 1, v + 1, v + 3, v + 2);
       this.chimneys++;
     }
   }
