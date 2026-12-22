@@ -147,6 +147,7 @@ analog zu LoD2: `node tools/bake-dgm1.mjs --from <ordner>` mit .tif-Kacheln.
 
 ```bash
 npm run bake-dop      # amtliches Luftbild (DOP40) → public/data/dop.webp, 1 m pro Pixel
+npm run bake-roofs    # Dachfarbe je Gebäude aus dem Luftbild, First- und Traufkanten → public/data/roofs.bin (nach bake-lod2)
 npm run bake-trees    # Baumkataster der Stadt Würzburg → public/data/trees.json
 ```
 

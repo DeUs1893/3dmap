@@ -1,5 +1,5 @@
 // The official aerial photo (tools/bake-dop.mjs) as a map-wide color layer for
-// ground and roofs. Optional: without the files the materials keep their
+// the ground. Optional: without the files the materials keep their
 // procedural colors. Load it before the materials are created.
 import * as THREE from 'three';
 import { project } from './geo.js';
@@ -68,6 +68,17 @@ export function useDop(shader) {
   if (!dop.ready) return false;
   Object.assign(shader.uniforms, dop.uniforms);
   return true;
+}
+
+/** albedo of a roof from its baked photo color (sRGB bytes), which shows it in full sun */
+export function dopAlbedo(target, bytes, at) {
+  target.setRGB(bytes[at] / 255, bytes[at + 1] / 255, bytes[at + 2] / 255, THREE.SRGBColorSpace);
+  const l = 0.2126 * target.r + 0.7152 * target.g + 0.0722 * target.b;
+  const warm = THREE.MathUtils.smoothstep((target.r - target.g) / (l + 0.02), 0.05, 0.6);
+  const sat = 1.3 + 0.45 * warm;
+  const k = 0.4 / (0.5 + 1.5 * l);
+  const f = (c) => Math.max(0, l + (c - l) * sat) * k;
+  return target.setRGB(f(target.r), f(target.g), f(target.b));
 }
 
 export const DOP_GLSL = /* glsl */ `

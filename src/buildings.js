@@ -11,7 +11,6 @@ import {
 } from './polyutil.js';
 import { weatherize } from './weather.js';
 import { COTANGENT_GLSL } from './textures.js';
-import { dop, DOP_GLSL, useDop } from './dop.js';
 
 const WALL_PALETTE = [0xc9b896, 0xbfae90, 0xd2c2a4, 0xb3a288, 0xc4ad9d, 0xa9ab97, 0xcbb6a8, 0xbdb09a].map(
   (c) => new THREE.Color(c)
@@ -120,10 +119,6 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
       shader.uniforms.uBayN = { value: bays.normal };
       shader.uniforms.uBayM = { value: bays.mask };
     }
-    if (useDop(shader)) {
-      shader.defines = shader.defines ?? {};
-      shader.defines.USE_DOP = '';
-    }
     if (roofTex) {
       shader.defines = shader.defines ?? {};
       shader.defines.USE_ROOFTEX = '';
@@ -139,6 +134,8 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         attribute float aStyle;
         #ifdef USE_GND
         attribute float aGnd;
+        attribute vec3 aEdge;
+        varying vec3 vEdge;
         varying float vGnd;
         #endif
         varying vec2 vWin;
@@ -154,6 +151,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         vStyle = aStyle;
         #ifdef USE_GND
         vGnd = aGnd;
+        vEdge = aEdge;
         #endif
         vWPos = (modelMatrix * vec4(position, 1.0)).xyz;`
       );
@@ -167,6 +165,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         uniform vec3 u_skyRefl;
         #ifdef USE_GND
         varying float vGnd;
+        varying vec3 vEdge;
         #endif
         varying vec2 vWin;
         flat varying vec4 vExtra; // flat: the window hash amplifies interpolation error into per-pixel noise
@@ -182,9 +181,10 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
         uniform sampler2D uRoofN;
         #endif
         ${COTANGENT_GLSL}
-        #ifdef USE_DOP
-        ${DOP_GLSL}
-        #endif
+        // coverage of a line of width w at distance d from its edge, for pixels of size px
+        float roofLine(float d, float w, float px) {
+          return clamp((w - d) / max(px, 1e-4) + 0.5, 0.0, 1.0) * min(1.0, w / max(px, 1e-4));
+        }
         float winHash(vec2 cell, float seed) {
           return fract(sin(dot(cell + seed * 91.7, vec2(12.9898, 78.233))) * 43758.5453);
         }
@@ -397,32 +397,71 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
           }
           #endif
 
-          #ifdef USE_DOP
-          {
-            // real roof color; steep spires and gables keep the model's own
-            vec3 photo = dopGrade(texture2D(uDop, dopUv(vWPos.xz), 1.5).rgb);
-            diffuseColor.rgb = mix(diffuseColor.rgb, photo, (1.0 - step(0.5, wall)) * smoothstep(0.4, 0.62, abs(wbFaceN.y)));
-          }
-          #endif
-
-          // roof tiles: rows running along the eaves, tiles up the slope
-          if (wall < 0.5 && abs(wbFaceN.y) < 0.93 && abs(wbFaceN.y) > 0.2) {
-            vec2 dir2 = normalize(wbFaceN.xz + vec2(1e-5, 0.0));
-            #ifdef USE_ROOFTEX
-            vec2 ruv = vec2(dot(vWPos.xz, vec2(-dir2.y, dir2.x)), -dot(vWPos.xz, dir2) / max(0.3, abs(wbFaceN.y))) / 1.2;
-            vec4 ra = texture2D(uRoofA, ruv);
-            roofNrm = texture2D(uRoofN, ruv);
-            roofTbn = cotangentFrame(wbFaceN, vWPos, ruv);
-            // keep the building's roof color, take the tile relief/variation from the texture
-            float lum = dot(ra.rgb, vec3(0.2126, 0.7152, 0.0722));
-            diffuseColor.rgb *= clamp(lum / 0.26, 0.45, 1.5);
-            roofOn = 1.0;
-            #else
-            float row = fract(dot(vWPos.xz, dir2) / 0.42);
-            float tile = 0.93 + 0.07 * smoothstep(0.1, 0.45, abs(row - 0.5) * 2.0);
-            float col = 0.97 + 0.05 * winHash(floor(vec2(dot(vWPos.xz, vec2(-dir2.y, dir2.x)) / 0.55, dot(vWPos.xz, dir2) / 0.42)), vExtra.x);
-            diffuseColor.rgb *= tile * col;
+          if (wall < 0.5) {
+            // size of a pixel on the roof: detail finer than that would only flicker
+            float px = max(length(dFdx(vWPos)), length(dFdy(vWPos)));
+            float up = abs(wbFaceN.y);
+            float broad = winNoise(vWPos.xz * 0.23, vExtra.x);
+            #ifdef USE_GND
+            // distance to the nearest ridge (1), valley (2) and free edge (3) of this face
+            vec3 kinds = mod(floor(vExtra.w / vec3(1.0, 4.0, 16.0) + 0.001), 4.0);
+            vec3 dRidge = mix(vec3(99.0), vEdge, step(abs(kinds - 1.0), vec3(0.5)));
+            vec3 dValley = mix(vec3(99.0), vEdge, step(abs(kinds - 2.0), vec3(0.5)));
+            vec3 dFree = mix(vec3(99.0), vEdge, step(abs(kinds - 3.0), vec3(0.5)));
+            float ridge = min(dRidge.x, min(dRidge.y, dRidge.z));
+            float valley = min(dValley.x, min(dValley.y, dValley.z));
+            float rim = min(dFree.x, min(dFree.y, dFree.z));
             #endif
+            if (up > 0.97) {
+              // flat roof: gravel or felt sheets, stains where water stands, a metal parapet
+              float felt = step(0.45, fract(vExtra.x * 6.37));
+              float stain = winNoise(vWPos.xz * 0.6 + 7.0, vExtra.x);
+              diffuseColor.rgb *= 0.86 + 0.2 * broad + 0.12 * smoothstep(0.35, 0.75, stain);
+              float grainF = 1.0 - smoothstep(0.02, 0.09, px);
+              if (grainF > 0.0) {
+                float grain = winNoise(vWPos.xz * mix(14.0, 40.0, felt), vExtra.x) - 0.5;
+                diffuseColor.rgb *= 1.0 + grain * grainF * mix(0.42, 0.14, felt);
+              }
+              #ifdef USE_GND
+              float seam = abs(fract(vWin.x) - 0.5);
+              diffuseColor.rgb *= 1.0 - 0.3 * felt * roofLine(0.5 - seam, 0.025, px);
+              float cap = roofLine(rim, 0.32, px);
+              diffuseColor.rgb *= 1.0 - 0.4 * (roofLine(rim, 0.55, px) - cap);
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.31, 0.32), cap * 0.85);
+              #endif
+            } else {
+              // pitched roof: tile rows along the eaves, darker towards the bottom where moss grows
+              diffuseColor.rgb *= 0.9 + 0.18 * broad;
+              if (up > 0.2) {
+                vec2 dir2 = normalize(wbFaceN.xz + vec2(1e-5, 0.0));
+                vec2 along = vec2(dot(vWPos.xz, vec2(-dir2.y, dir2.x)), -dot(vWPos.xz, dir2) / max(0.3, up));
+                #ifdef USE_ROOFTEX
+                vec2 ruv = along / 2.2;
+                vec4 ra = texture2D(uRoofA, ruv);
+                roofNrm = texture2D(uRoofN, ruv);
+                roofTbn = cotangentFrame(wbFaceN, vWPos, ruv);
+                // keep the building's roof color, take the tile relief from the texture
+                float lum = dot(ra.rgb, vec3(0.2126, 0.7152, 0.0722)) / 0.26;
+                float tileF = 1.0 - smoothstep(0.02, 0.075, px); // a tile is 27 cm
+                diffuseColor.rgb *= 1.0 + (clamp(lum, 0.4, 1.4) - 1.0) * 0.12 * tileF;
+                float row = fract(ruv.y * 8.0);
+                diffuseColor.rgb *= 1.0 - 0.34 * tileF * (1.0 - smoothstep(0.04, 0.2, min(row, 1.0 - row)));
+                roofOn = 1.0;
+                #else
+                float row = fract(dot(vWPos.xz, dir2) / 0.42);
+                float tile = 0.93 + 0.07 * smoothstep(0.1, 0.45, abs(row - 0.5) * 2.0);
+                float col = 0.97 + 0.05 * winHash(floor(vec2(dot(vWPos.xz, vec2(-dir2.y, dir2.x)) / 0.55, dot(vWPos.xz, dir2) / 0.42)), vExtra.x);
+                diffuseColor.rgb *= tile * col;
+                #endif
+              }
+              #ifdef USE_GND
+              float cap = roofLine(ridge, 0.17, px);
+              diffuseColor.rgb *= 1.0 - 0.45 * (roofLine(ridge, 0.23, px) - cap);
+              diffuseColor.rgb *= 1.0 + 0.16 * cap;
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.13, 0.135, 0.14), 0.85 * roofLine(valley, 0.16, px));
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.155, 0.15), 0.8 * roofLine(rim, 0.13, px));
+              #endif
+            }
           }
         }`
       )
@@ -444,7 +483,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
           vec3 nw = normalize(bayTbn * unpackNormalRG(bayNrm, 1.2 * nearF));
           normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
         } else if (roofOn > 0.5) {
-          float nearF = 1.0 - smoothstep(60.0, 260.0, length(vViewPosition));
+          float nearF = 1.0 - smoothstep(20.0, 80.0, length(vViewPosition));
           vec3 nw = normalize(roofTbn * unpackNormalRG(roofNrm, nearF));
           normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
         }`
@@ -486,7 +525,7 @@ export function createBuildingMaterial(side = THREE.FrontSide, tex = null, groun
       );
     mat.userData.shader = shader;
   };
-  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}${dop.ready ? '-dop' : ''}-v7`;
+  mat.customProgramCacheKey = () => `buildings-${bays ? 'bays' : 'proc'}-${roofTex ? 'roof' : ''}-${groundAttr ? 'gnd' : ''}-v8`;
   return weatherize(mat, { snow: true, wet: true });
 }
 

@@ -193,7 +193,7 @@ function vehicleMaterial() {
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         {
-          float st = vState;
+          float st = floor(vState + 0.5); // interpolation leaves 15.9999, which would switch on every flag
           float brake = mod(st, 2.0);
           float indL = step(1.5, mod(st, 4.0));
           float indR = step(3.5, mod(st, 8.0));
@@ -216,7 +216,7 @@ function vehicleMaterial() {
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'sim-vehicles-v3';
+  mat.customProgramCacheKey = () => 'sim-vehicles-v4';
   return weatherize(mat, { wet: true, snow: true, snowMul: 0.6 });
 }
 
@@ -483,8 +483,9 @@ function tramMaterial() {
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         {
-          float rear = step(7.5, vState);
-          float brake = step(1.5, mod(vState, 4.0));
+          float st = floor(vState + 0.5);
+          float rear = step(7.5, st);
+          float brake = step(1.5, mod(st, 4.0));
           if (vLight > 0.5 && vLight < 1.5) {
             totalEmissiveRadiance += vec3(1.0, 0.06, 0.03) * (0.15 + uNight * 0.9 + brake * 2.0) * rear;
           } else if (vLight > 1.5 && vLight < 2.5) {
@@ -501,7 +502,7 @@ function tramMaterial() {
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'sim-tram-v1';
+  mat.customProgramCacheKey = () => 'sim-tram-v2';
   return weatherize(mat, { wet: true, snow: true, snowMul: 0.6 });
 }
 

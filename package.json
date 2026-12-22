@@ -17,6 +17,7 @@
     "bake-osm": "node tools/bake-osm.mjs",
     "test": "node test/smoke.mjs",
     "bake-lod2": "node tools/bake-lod2.mjs",
+    "bake-roofs": "node tools/bake-roofs.mjs",
     "bake-trees": "node tools/bake-trees.mjs",
     "bake-dop": "node tools/bake-dop.mjs",
     "bake-dgm1": "node tools/bake-dgm1.mjs",

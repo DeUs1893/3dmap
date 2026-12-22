@@ -22,7 +22,7 @@ npm run test:sim     # 10 min Berufsverkehr ab 8 Uhr, headless
 
 - `public/data/osm.json` ist ein eingecheckter OSM-Snapshot (`npm run bake-osm`). Die Overpass-API ist zu unzuverlässig, um beim Start davon abzuhängen.
 - `lod2.*` und `terrain-dgm1.*` sind amtliche Daten und liegen im Repo. Neu erzeugen: `npm run bake-dgm1`, dann `npm run bake-lod2`. Ohne sie nutzt die App OSM-Gebäude und gröberes Gelände, sieht also anders aus.
-- `dop.*` ist das amtliche Luftbild (`npm run bake-dop`), `trees.json` das Baumkataster der Stadt (`npm run bake-trees`). Hinter einem Proxy `NODE_USE_ENV_PROXY=1` setzen.
+- `dop.*` ist das amtliche Luftbild (`npm run bake-dop`), `trees.json` das Baumkataster der Stadt (`npm run bake-trees`). `roofs.bin` enthält je Gebäude eine saubere Dachfarbe und die Dachkanten (`npm run bake-roofs`, nach jedem `bake-lod2` neu, weil es dessen Reihenfolge benutzt). Hinter einem Proxy `NODE_USE_ENV_PROXY=1` setzen.
 - `horizon.*` ist das Umland (Höhen aus Terrain Tiles, Landbedeckung aus ESA WorldCover, CC BY 4.0): `npm run bake-horizon`, dauert Sekunden.
 
 ## Aufbau, soweit nicht in der README
@@ -33,7 +33,7 @@ npm run test:sim     # 10 min Berufsverkehr ab 8 Uhr, headless
 - `src/skymodel.js`, `src/sky.js`: Himmelsfarbe aus Rayleigh-, Mie- und Ozonstreuung als kleine Tabelle, neu berechnet bei Sonnenbewegung. Stadtlichter und Belichtung kommen aus den Keyframes in `sky.js`.
 - `src/chunks.js`: `chunkMesh` teilt statische Ebenen in Blöcke, `ViewCull` filtert Instanzen nach Sichtfeld. `src/horizon.js`: Umland bis 24 km.
 - `src/sun.js`: Tag im Jahr (Standard 21. Juni, Regler in den Einstellungen, vierter Wert im Teilen-Link), immer in deutscher Ortszeit.
-- `src/dop.js`: Luftbild als Farbe für Boden und Dächer; nah liefern die Kacheln nur noch die Struktur. Muss vor den Materialien geladen sein.
+- `src/dop.js`: Luftbild als Farbe für den Boden (Dächer bekommen nur eine Farbe je Gebäude, das Foto selbst wirkt dort matschig); nah liefern die Kacheln nur noch die Struktur. Muss vor den Materialien geladen sein.
 - `src/trees.js`: Blender-Bäume mit drei Entfernungsstufen, Jahreszeiten (`treeSeason`) und Baumkataster. Schnee entlaubt die Bäume. `greenery.js` liefert die Standorte und einfache Ersatzbäume.
 - `src/streetfurniture.js`: Schilder, Bushäuschen, geparkte Autos. `src/streetscape.js`: Gehwege, Bordsteine, Zebrastreifen. `src/groundsurface.js`: Boden nach Landnutzung.
 - `src/buildings.js`: Fassaden-Shader. Der Sockel folgt dem Gelände über das Attribut `aGnd` aus `src/lod2.js`.
@@ -69,6 +69,7 @@ blender -b --factory-startup --python tools/blender/build_trees.py -- public/mod
 - Neue statische Ebenen durch `chunkMesh` schicken. Kleinkram mit `castUpToCascade(mesh, 1)` aus der weiten Schattenkaskade nehmen und auf den Layer `NO_MIRROR` legen, damit ihn die Wasserspiegelung nicht zeichnet. Raycaster brauchen dann `layers.enableAll()`.
 - Die drei Richtungslichter sind eine Sonne: nur das erste hat Helligkeit, die anderen liefern Schattenkarten.
 - Flächen mit falscher Umlaufrichtung sind unsichtbar oder in GTAO tiefschwarz. So fehlten lange zwei Drittel der Gehwege.
+- Flags in Varyings vor `mod()` runden: aus 16 wird beim Interpolieren 15,9999, und dann blinken alle geparkten Autos.
 - Farbwerte in den Shadern sind linear, nicht sRGB.
 - Masken nie in den Alpha-Kanal legen, sondern als eigene PNGs: Browser multiplizieren Alpha beim Dekodieren vor.
 - `isnan()` wird unter D3D wegoptimiert; mit `floatBitsToUint` prüfen. NaN aus MSAA-Kanten schwärzte sonst über den Bloom halbe Bilder.
