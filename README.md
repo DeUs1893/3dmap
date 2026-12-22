@@ -67,7 +67,9 @@ src/
   osm.js        Overpass-Fetch (Fallback-Server, IndexedDB-Cache) + Parsing
   buildings.js  Extrudierte Gebäude, Fenster-Shader, Landmark-Floodlight
   roofdetails.js  Dachüberstände und Schornsteine für die amtlichen Gebäude
-  roads.js      Straßenbänder aufs Gelände drapiert, Brücken mit Seitenwänden
+  bridges.js    Fahrbahnhöhe aller Brücken aus den amtlichen Brückenmodellen, Rampen dorthin
+  bridgedecks.js Brückenplatten, Geländer, Pfeiler, Bögen
+  roads.js      Straßenbänder aufs Gelände drapiert
   water.js      Main: Wasserspiegel, Flussbett-Absenkung, Wellen-Shader
   greenery.js   Standorte der gestreuten Bäume
   trees.js      Bäume: Modelle, Fernstufen, Jahreszeiten, Baumkataster
@@ -151,6 +153,7 @@ analog zu LoD2: `node tools/bake-dgm1.mjs --from <ordner>` mit .tif-Kacheln.
 
 ```bash
 npm run bake-dop      # amtliches Luftbild (DOP40) → public/data/dop.webp, 1 m pro Pixel
+npm run bake-bridges  # Brückenmodelle aus den LoD2-Daten → public/data/bridges.json (nach bake-lod2)
 npm run bake-roofs    # Dachfarbe je Gebäude aus dem Luftbild, First- und Traufkanten → public/data/roofs.bin (nach bake-lod2)
 npm run bake-trees    # Baumkataster der Stadt Würzburg → public/data/trees.json
 ```

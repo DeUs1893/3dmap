@@ -23,6 +23,7 @@ npm run test:sim     # 10 min Berufsverkehr ab 8 Uhr, headless
 - `public/data/osm.json` ist ein eingecheckter OSM-Snapshot (`npm run bake-osm`). Die Overpass-API ist zu unzuverlässig, um beim Start davon abzuhängen.
 - `lod2.*` und `terrain-dgm1.*` sind amtliche Daten und liegen im Repo. Neu erzeugen: `npm run bake-dgm1`, dann `npm run bake-lod2`. Ohne sie nutzt die App OSM-Gebäude und gröberes Gelände, sieht also anders aus.
 - `dop.*` ist das amtliche Luftbild (`npm run bake-dop`), `trees.json` das Baumkataster der Stadt (`npm run bake-trees`). `roofs.bin` enthält je Gebäude eine saubere Dachfarbe und die Dachkanten (`npm run bake-roofs`, nach jedem `bake-lod2` neu, weil es dessen Reihenfolge benutzt). Hinter einem Proxy `NODE_USE_ENV_PROXY=1` setzen.
+- `bridges.json` nennt die 66 Brückenkörper in den LoD2-Daten und ihre Fahrbahnhöhen (`npm run bake-bridges`, ebenfalls nach jedem `bake-lod2` neu).
 - `horizon.*` ist das Umland (Höhen aus Terrain Tiles, Landbedeckung aus ESA WorldCover, CC BY 4.0): `npm run bake-horizon`, dauert Sekunden.
 
 ## Aufbau, soweit nicht in der README
@@ -33,6 +34,7 @@ npm run test:sim     # 10 min Berufsverkehr ab 8 Uhr, headless
 - `src/skymodel.js`, `src/sky.js`: Himmelsfarbe aus Rayleigh-, Mie- und Ozonstreuung als kleine Tabelle, neu berechnet bei Sonnenbewegung. Stadtlichter und Belichtung kommen aus den Keyframes in `sky.js`.
 - `src/chunks.js`: `chunkMesh` teilt statische Ebenen in Blöcke, `ViewCull` filtert Instanzen nach Sichtfeld. `src/horizon.js`: Umland bis 24 km.
 - `src/groundfield.js`: **der Boden**. Ein Höhenfeld (2 m), in das Ufer und alle Straßen, Wege und Gleise eingeebnet sind; `groundY()` liest es. Fahrbahnen liegen nur `ROAD_LIFT` (7 cm, `roadlayout.js`; Wege etwas weniger) darüber. Nichts mehr mit eigenem Abstand auf das Gelände legen. `prepareGround()` muss vor allem laufen, was `groundY()` benutzt (außer `water.js`).
+- `src/bridges.js`: Höhen der Brücken. Jeder Weg, der über eine Brücke führt, bekommt ein `profile`; `heightOn(way, x, z, groundY)` liefert die Höhe auf dem Weg. Alles, was auf Straßen steht oder fährt, muss `heightOn()` statt `groundY()` benutzen. `src/bridgedecks.js` zeichnet Platte, Geländer, Pfeiler und Bögen; `lod2.js` lässt die Brückenkörper aus.
 - `src/terrainmesh.js`: Kacheln mit 2, 4 und 8 m Raster je nach Entfernung. Unter Straßen taucht das Gelände etwas ab, damit grobe Dreiecke nicht durch die Fahrbahn stoßen. `src/landuse.js`: Flächenarten als Raster (1 Byte je m²), das der Boden-Shader nachschlägt.
 - `src/lod2.js`: `layoutFacades` teilt jede Wand in ganze Fensterachsen, das Raster steckt in `aEdge` (bei Dächern sind es Abstände zu den Dachkanten). `src/roofdetails.js`: Dachüberstände und Schornsteine.
 - `src/sun.js`: Tag im Jahr (Standard 21. Juni, Regler in den Einstellungen, vierter Wert im Teilen-Link), immer in deutscher Ortszeit.
@@ -76,6 +78,7 @@ blender -b --factory-startup --python tools/blender/build_trees.py -- public/mod
 - Farbwerte in den Shadern sind linear, nicht sRGB.
 - Masken nie in den Alpha-Kanal legen, sondern als eigene PNGs: Browser multiplizieren Alpha beim Dekodieren vor.
 - `isnan()` wird unter D3D wegoptimiert; mit `floatBitsToUint` prüfen. NaN aus MSAA-Kanten schwärzte sonst über den Bloom halbe Bilder.
+- Brückenhöhen nie aus dem Gelände an den Enden ableiten: dort fällt schon das Ufer ab, die Fahrbahn sackt dann durch.
 - Division durch 0 im Shader bleibt in der Software-Darstellung unsichtbar, unter D3D wird die Stelle schwarz (so waren die Schornsteine schwarz, weil sie kein Fassadenraster haben).
 - Simulationsergebnisse streuen stark je nach Seed. Änderungen mit mindestens 3–4 Seeds vergleichen.
 - Verworfen: eine „Höflichkeitsregel“, nach der Wartende den Querstrom anhalten. Sie verdoppelte die Zahl der Hängenbleiber.

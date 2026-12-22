@@ -13,6 +13,12 @@ import { CURB_H, ROAD_LIFT } from './roadlayout.js';
 
 const CELL = 40;
 
+/** ground height beside a lane, or the deck when the lane is on a bridge */
+function onDeck(x, z, laneY) {
+  const g = groundY(x, z);
+  return laneY - ROAD_LIFT - g > 0.8 ? laneY - ROAD_LIFT : g;
+}
+
 /** static collision shapes (capsules) in a grid */
 export class StaticObstacles {
   constructor() {
@@ -55,7 +61,7 @@ export function clearLampsOffRoads(lamps, world, obstacles) {
         const sgn = lat < 0 ? -1 : 1;
         l.x = n.cx + -n.hz * sgn * want;
         l.z = n.cz + n.hx * sgn * want;
-        l.y = groundY(l.x, l.z);
+        l.y = onDeck(l.x, l.z, n.y);
         // the arm of a modern mast reaches over the road
         if (!l.classic) l.yaw = Math.atan2(n.hx * sgn, n.hz * sgn);
         moved++;
@@ -115,7 +121,7 @@ export function buildStreetFurniture(scene, models, data, net, world, blockedAt,
       taken.push({ x, z });
       // model: open side = +Z → point it at the road
       const yaw = Math.atan2(n.hz * sgn, -n.hx * sgn);
-      shelters.push({ x, y: groundY(x, z) + ROAD_LIFT + CURB_H, z, yaw });
+      shelters.push({ x, y: onDeck(x, z, n.y) + ROAD_LIFT + CURB_H, z, yaw });
       obstacles.add(x, z, Math.atan2(n.hx, n.hz), 1.5, 0.8);
       continue;
     }
@@ -131,7 +137,7 @@ export function buildStreetFurniture(scene, models, data, net, world, blockedAt,
     samplePose(d.pl, s, n.halfWidth + 0.55, pose);
     if (blockedAt(pose.x, pose.z)) continue;
     // faces the traffic driving toward the junction
-    signs[hw].push({ x: pose.x, y: groundY(pose.x, pose.z), z: pose.z, yaw: Math.atan2(-pose.hx, -pose.hz) });
+    signs[hw].push({ x: pose.x, y: onDeck(pose.x, pose.z, pose.y), z: pose.z, yaw: Math.atan2(-pose.hx, -pose.hz) });
     obstacles.add(pose.x, pose.z, 0, 0, 0.1);
   }
   instanced(scene, models.sign_giveway, material, signs.give_way, 'signs-giveway');

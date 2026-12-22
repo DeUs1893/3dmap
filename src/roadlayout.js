@@ -162,6 +162,7 @@ export function laneOffset(layout, i) {
 
 // ---- how streets sit on the ground (groundfield.js levels the terrain for them) ----
 export const ROAD_LIFT = 0.07; // carriageway above the ground (paths a little less, see ribbonLift in roads.js)
+export const RAIL_LIFT = ROAD_LIFT + 0.035; // tracks: just above every carriageway they cross
 export const CURB_H = 0.14; // sidewalk top above the road surface
 
 /** sidewalk width in meters by road rank */

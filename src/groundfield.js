@@ -5,12 +5,14 @@
 // shaped, and every road and path is levelled into the slope the way a real
 // street is built: flat across, with an even gradient along, and the ground
 // beside it eased back to the survey. Roads therefore need no step.
+import { Vector2 } from 'three';
 import { sampleElevation, surveyGrid, setGroundField } from './terrain.js';
 import { BASE_ELEVATION, TERRAIN_MARGIN } from './config.js';
 import { getMapRect, unproject } from './geo.js';
 import { lonLatToUtm } from './utm.js';
 import { projectRing, densifyPath, clipPathToRect } from './polyutil.js';
 import { sidewalkSides } from './sim/network.js';
+import { prepareBridges, profileAt, profileRuns, bridgeBodies, decksAt } from './bridges.js';
 import { SIDEWALK_WIDTH, hasSidewalk, CURB_H } from './roadlayout.js';
 
 export const CELL = 2; // m between grid nodes
@@ -152,12 +154,27 @@ class GroundField {
     const top = new Float32Array(n);
     const rect = getMapRect(ROAD_RECT_MARGIN);
     const add = (way, half, opts) => {
-      for (const piece of clipPathToRect(projectRing(way.path), rect)) {
-        if (piece.length > 1) this.#stamp(densifyPath(piece, 4), half, opts, sumW, sumH, sumC, top);
+      if (!way.profile) {
+        for (const piece of clipPathToRect(projectRing(way.path), rect)) {
+          if (piece.length > 1) this.#stamp(densifyPath(piece, 4), half, opts, sumW, sumH, sumC, top);
+        }
+        return;
+      }
+      // next to a bridge: the height is given, and the ground stays away from the deck
+      const p = way.profile;
+      for (const { deck, from, to } of profileRuns(p)) {
+        if (deck) continue;
+        const run = [];
+        for (let i = from; i <= to; i++) run.push(new Vector2(p.x[i], p.z[i]));
+        for (const piece of clipPathToRect(run, rect)) {
+          if (piece.length < 2) continue;
+          const y = Float32Array.from(piece, (q) => profileAt(way, q.x, q.y).y);
+          this.#stamp(piece, half, { ...opts, y, cut0: from > 0, cut1: to < p.x.length - 1 }, sumW, sumH, sumC, top);
+        }
       }
     };
     for (const r of roads) {
-      if (r.bridge || r.tunnel) continue;
+      if ((r.bridge && !r.profile) || r.tunnel) continue;
       const walk = hasSidewalk(r.tags);
       const sides = walk ? sidewalkSides(r.tags) : null;
       const sw = walk && (sides.left || sides.right) ? SIDEWALK_WIDTH(r.rank) : 0;
@@ -172,7 +189,7 @@ class GroundField {
       });
     }
     for (const r of rails) {
-      if (r.bridge || r.tunnel) continue;
+      if ((r.bridge && !r.profile) || r.tunnel) continue;
       add(r, r.tram ? 1.2 : 1.8, { shoulder: 0.6, ease: r.tram ? 2.6 : 4, curbL: 0, curbR: 0, smooth: 4, weight: r.tram ? 1 : 3 });
     }
     const { h, road } = this;
@@ -184,12 +201,12 @@ class GroundField {
     }
   }
 
-  #stamp(pts, half, { shoulder, ease, curbL, curbR, smooth, weight }, sumW, sumH, sumC, top) {
+  #stamp(pts, half, { shoulder, ease, curbL, curbR, smooth, weight, y: given = null, cut0, cut1 }, sumW, sumH, sumC, top) {
     const { nx, nz, minX, minZ, road, wet } = this;
     const m = pts.length;
     // height along the middle, from the survey across the carriageway
     let y = new Float32Array(m);
-    for (let i = 0; i < m; i++) {
+    for (let i = 0; !given && i < m; i++) {
       const a = pts[Math.max(0, i - 1)];
       const b = pts[Math.min(m - 1, i + 1)];
       const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
@@ -197,7 +214,8 @@ class GroundField {
       const oz = ((b.x - a.x) / l) * half * 0.6;
       y[i] = (this.at(pts[i].x, pts[i].y) * 2 + this.at(pts[i].x + ox, pts[i].y + oz) + this.at(pts[i].x - ox, pts[i].y - oz)) / 4;
     }
-    for (let k = 0; k < smooth; k++) {
+    if (given) y = given;
+    for (let k = 0; !given && k < smooth; k++) {
       const s = y.slice();
       for (let i = 1; i < m - 1; i++) s[i] = (y[i - 1] + 2 * y[i] + y[i + 1]) / 4;
       y = s;
@@ -219,7 +237,9 @@ class GroundField {
         for (let k = k0; k <= k1; k++) {
           const px = minX + k * CELL - ax;
           const pz = minZ + j * CELL - az;
-          const t = Math.max(0, Math.min(1, (px * dx + pz * dz) / l2));
+          const along = (px * dx + pz * dz) / l2;
+          if ((cut0 && i === 0 && along < 0) || (cut1 && i === m - 2 && along > 1)) continue; // the deck begins here
+          const t = Math.max(0, Math.min(1, along));
           const d = Math.hypot(px - dx * t, pz - dz * t);
           if (d >= R) continue;
           const q = j * nx + k;
@@ -236,6 +256,53 @@ class GroundField {
           if (w > top[q]) top[q] = w;
         }
       }
+    }
+  }
+
+  /** no ground above or just below a deck: abutments end where the deck begins */
+  clearDecks(ways) {
+    const { nx, nz, minX, minZ, h, road } = this;
+    const under = (x0, z0, x1, z1, over, fn) => {
+      for (let j = Math.max(0, Math.ceil((z0 - minZ) / CELL)); j <= Math.min(nz - 1, Math.floor((z1 - minZ) / CELL)); j++) {
+        for (let k = Math.max(0, Math.ceil((x0 - minX) / CELL)); k <= Math.min(nx - 1, Math.floor((x1 - minX) / CELL)); k++) {
+          const y = fn(minX + k * CELL, minZ + j * CELL);
+          const q = j * nx + k;
+          if (y === null || h[q] <= y - 0.8) continue;
+          // roads coming in level with the deck keep their bed
+          if (road[q] > -5 && h[q] < y + over) continue;
+          h[q] = y - 0.8;
+        }
+      }
+    };
+    for (const w of ways) {
+      const p = w.profile;
+      if (!p) continue;
+      const R = (w.highway ? w.width / 2 : 1.8) + 1;
+      for (let i = 1; i < p.x.length; i++) {
+        if (!p.deck[i] && !p.deck[i - 1]) continue;
+        const [ax, az] = [p.x[i - 1], p.z[i - 1]];
+        const [dx, dz] = [p.x[i] - ax, p.z[i] - az];
+        const l2 = dx * dx + dz * dz || 1;
+        under(Math.min(ax, p.x[i]) - R, Math.min(az, p.z[i]) - R, Math.max(ax, p.x[i]) + R, Math.max(az, p.z[i]) + R, 0.1, (x, z) => {
+          const t = ((x - ax) * dx + (z - az) * dz) / l2;
+          if (t < 0 || t > 1 || Math.hypot(ax + dx * t - x, az + dz * t - z) > R) return null;
+          return p.y[i - 1] + (p.y[i] - p.y[i - 1]) * t;
+        });
+      }
+    }
+    for (const b of bridgeBodies()) {
+      let [x0, z0, x1, z1] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < b.t.length; i += 3) {
+        x0 = Math.min(x0, b.t[i]);
+        x1 = Math.max(x1, b.t[i]);
+        z0 = Math.min(z0, b.t[i + 2]);
+        z1 = Math.max(z1, b.t[i + 2]);
+      }
+      // some models slope down below the road at their very end
+      under(x0, z0, x1, z1, 2, (x, z) => {
+        const d = decksAt(x, z);
+        return d.length ? Math.min(...d.map((e) => e.y)) : null;
+      });
     }
   }
 
@@ -267,7 +334,11 @@ export function prepareGround({ shore = null, roads = [], rails = [] } = {}) {
   const field = new GroundField();
   field.survey();
   if (shore) field.shapeBanks(shore);
+  const t1 = performance.now();
+  const b = prepareBridges(roads, rails, (x, z) => field.at(x, z));
+  if (b.bridges) console.info(`[terrain] ${b.bridges} Brückenabschnitte, ${b.bodies} amtliche Brückenmodelle (${Math.round(performance.now() - t1)} ms)`);
   field.gradeRoads(roads, rails);
+  field.clearDecks([...roads, ...rails]);
   setGroundField(field);
   console.info(`[terrain] Straßen ins Gelände gelegt (${field.nx}×${field.nz} Punkte, ${Math.round(performance.now() - t0)} ms)`);
   return field;

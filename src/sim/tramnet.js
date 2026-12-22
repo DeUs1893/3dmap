@@ -5,26 +5,22 @@
 import { project, getMapRect } from '../geo.js';
 import { makePolyline, samplePose } from './geom.js';
 import { SIM_RECT_MARGIN } from './network.js';
-import { ROAD_LIFT } from '../roadlayout.js';
-
-const RAIL_Y = ROAD_LIFT + 0.02; // the rails lie flush in the street
+import { RAIL_LIFT } from '../roadlayout.js';
+import { heightOn } from '../bridges.js';
 
 function wayGeometry(rail, groundY) {
-  const pts = rail.path.map(([lon, lat]) => project(lon, lat));
+  const nodes = rail.path.map(([lon, lat]) => project(lon, lat));
+  // close enough together to follow the ground and the crown of a bridge
+  const pts = [nodes[0]];
+  for (let i = 1; i < nodes.length; i++) {
+    const [a, b] = [nodes[i - 1], nodes[i]];
+    const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 6));
+    for (let k = 1; k <= n; k++) pts.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n });
+  }
   const d = [0];
   for (let i = 1; i < pts.length; i++) d.push(d[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
   const total = d[d.length - 1];
-  let ys;
-  if (rail.bridge) {
-    const y0 = groundY(pts[0].x, pts[0].z) + RAIL_Y;
-    const y1 = groundY(pts[pts.length - 1].x, pts[pts.length - 1].z) + RAIL_Y;
-    ys = d.map((di) => {
-      const t = total > 0 ? di / total : 0;
-      return y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * 1.6;
-    });
-  } else {
-    ys = pts.map((p) => groundY(p.x, p.z) + RAIL_Y);
-  }
+  const ys = pts.map((p) => heightOn(rail, p.x, p.z, groundY) + RAIL_LIFT);
   return { pts, ys, d, total };
 }
 

@@ -13,6 +13,7 @@ import { project, hash01 } from './geo.js';
 import { findStartMinutes, setDayOfYear, getDayOfYear, dayLabel } from './sun.js';
 import { loadTerrainData, groundY } from './terrain.js';
 import { prepareGround } from './groundfield.js';
+import { loadBridges } from './bridges.js';
 import { Terrain } from './terrainmesh.js';
 import { buildLanduse } from './landuse.js';
 import { fetchOSM, parseOSM } from './osm.js';
@@ -256,7 +257,7 @@ async function boot() {
     `${data.waterPolys.length} Wasserpolygone, ${data.riverLines.length} Flusslinien`
   );
   const water = prepareWater(data.waterPolys, data.riverLines);
-  const [surfaceTex] = await Promise.all([texPromise, dopPromise]);
+  const [surfaceTex] = await Promise.all([texPromise, dopPromise, loadBridges(import.meta.env.BASE_URL ?? './')]);
   // from here on groundY() is the finished ground, with banks and roads worked in
   const bounds = prepareGround({ shore: water.shore, roads: data.roads, rails: data.rails });
   const landuse = buildLanduse(data.greens, bounds, isMobile ? 2 : 1);

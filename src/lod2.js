@@ -12,6 +12,7 @@ import { projectRing, pointInRing } from './polyutil.js';
 import { dopAlbedo } from './dop.js';
 import { ROAD_LIFT } from './roadlayout.js';
 import { RoofDetails } from './roofdetails.js';
+import { bridgeBuildings } from './bridges.js';
 
 // plaster colors: warm and varied in the old town, mostly pale further out
 const toColors = (list) => list.map((c) => new THREE.Color(c));
@@ -357,6 +358,7 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
   const typeAt = buildTypeIndex(osmBuildings);
   const tmp = new THREE.Color();
   let stoneCount = 0;
+  const bridges = bridgeBuildings(meta.buildings.length); // drawn by bridgedecks.js
   let bridgeSkips = 0;
   let wallCount = 0;
 
@@ -378,10 +380,8 @@ export async function loadLOD2(baseUrl = '', osmBuildings = [], waterMask = null
       samples++;
       if (waterMask && waterMask(x, z) !== null) waterHits++;
     }
-    // bridge structures span the river — the road layer already renders them
-    // properly (deck, piers, parapets); the "building" version would sink and
-    // get roof-colored, so skip it
-    if (samples > 0 && waterHits / samples > 0.4) {
+    // bridges are drawn with the roads (deck, piers, parapets), not as buildings
+    if (bridges.has(bi) || (samples > 0 && waterHits / samples > 0.4)) {
       bridgeSkips++;
       continue; // vertices stay zeroed → zero-area triangles, invisible
     }
